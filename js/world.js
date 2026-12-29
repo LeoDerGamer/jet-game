@@ -86,7 +86,8 @@ function erosion(x, z, dx, dz) {
    dadurch verzweigen sich die Rinnen. Talboden und Flussufer bleiben frei. */
 let eroded = 0;                              // -1 = Rinne, 1 = Grat, für die Färbung
 function erode(x, z, h, sx, sz) {
-  const mask = ss(14, 110, h) * ss(.12, .8, Math.hypot(sx, sz)); eroded = 0;
+  const s0 = Math.hypot(sx, sz), rock = ss(14, 110, h) * ss(.12, .8, s0);
+  const mask = Math.max(rock, .3 * ss(6, 26, h) * ss(.02, .2, s0)); eroded = 0;   // Wiesen und Ufer: flachere Rinnen
   if (mask <= 0) return h;
   let amp = 34 * mask, f = 1 / 210, out = h;
   for (let o = 0; o < 2; o++) {
@@ -127,6 +128,9 @@ vec3 erosion(vec2 x,vec2 dir){vec2 c=floor(x);vec3 a=vec3(0.);float t=0.;
   vec2 p=x-q-.25-.5*vec2(h,fract(h*57.31));float w=max(0.,1.-dot(p,p)/1.5625);w*=w*w;
   float m=dot(p,dir)*6.2832;a+=vec3(cos(m),-sin(m)*dir)*w;t+=w;}
  return a/t;}
+float grime(vec3 w,vec3 n){vec3 a=abs(n);float k=1.-smoothstep(500.,1500.,distance(w,cameraPosition));if(k<.01)return 0.;
+ vec2 p=a.y>.5?w.xz*.09:vec2(a.x>.5?w.z:w.x,w.y*.22)*.17;
+ return erosion(p,a.y>.5?vec2(.9,.8):vec2(1.35,.12)).x*k;}
 float riverX(float z){return 420.*sin(z/900.)+85.*sin(z/270.+1.);}
 `;
 /* Erweitert ein Three.js-Material um Weltkoordinaten, eigene Farben und unseren Dunst. */
@@ -135,15 +139,15 @@ function patch(mat, key, o = {}) {
   mat.onBeforeCompile = s => {
     Object.assign(s.uniforms, U);
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vW,vN,vI;varying float vTop;' + (o.vertPars || ''))
+      .replace('#include <common>', '#include <common>\nvarying vec3 vW,vN,vI,vL;varying float vTop;' + (o.vertPars || ''))
       .replace('#include <fog_vertex>', `
-        vec4 wp=vec4(transformed,1.);vN=objectNormal;vI=vec3(0.);vTop=0.;
+        vec4 wp=vec4(transformed,1.);vN=objectNormal;vL=position;vI=vec3(0.);vTop=0.;
         #ifdef USE_INSTANCING
           vI=instanceMatrix[3].xyz;vTop=(.5-position.y)*length(instanceMatrix[1].xyz);wp=instanceMatrix*wp;
         #endif
         wp=modelMatrix*wp;vW=wp.xyz;` + (o.vert || ''));
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vW,vN,vI;varying float vTop;' + (o.fragPars || '') + GLSL)
+      .replace('#include <common>', '#include <common>\nvarying vec3 vW,vN,vI,vL;varying float vTop;' + (o.fragPars || '') + GLSL)
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + (o.color || ''))
       .replace('#include <normal_fragment_maps>', o.normal || '')
       .replace('#include <emissivemap_fragment>', o.emissive || '')
@@ -160,7 +164,7 @@ const M = {
       float dist=distance(vW,cameraPosition),near=1.-smoothstep(500.,1600.,dist);
       float n=vn(vW.xz*.013),n2=vn(vW.xz*.07),n3=near>.01?mix(.5,vn3(vW*.42),near):.5;
       vec3 nn=normalize(vN);float up=nn.y,steep=smoothstep(.93,.72,up);
-      float eroNear=(1.-smoothstep(900.,2200.,dist))*steep;vec3 er=vec3(0.);
+      float eroNear=(1.-smoothstep(900.,2200.,dist))*max(steep,.55*smoothstep(.9995,.985,up));vec3 er=vec3(0.);
       if(eroNear>.01){vec2 dw=nn.xz/max(length(nn.xz),.001);er=erosion(vW.xz/44.,vec2(-dw.y,dw.x)*1.2)*eroNear;}
       float gully=clamp(vE*.75+er.x*.4,-1.,1.);
       float band=vn(vec2(vW.y*.085+n*3.,n2*1.5));
@@ -169,10 +173,11 @@ const M = {
       vec3 wood=mix(vec3(.018,.05,.028),vec3(.04,.09,.04),n3);
       rock*=1.+gully*.34;rock=mix(rock,vec3(.30,.27,.23),smoothstep(-.25,-.8,gully)*.35);
       float g=smoothstep(.62,.8,up+(n2-.5)*.16+gully*.05)*(1.-smoothstep(210.,340.,vW.y+(n-.5)*150.));
+      grass*=1.+gully*.45;wood*=1.+gully*.3;grass=mix(grass,vec3(.16,.13,.075),smoothstep(-.3,-.85,gully)*.5);
       vec3 c=mix(rock,mix(grass,wood,smoothstep(.42,.62,n2*.4+n*.6)),g);
-      c=mix(vec3(.42,.38,.28)*(.8+.4*n3),c,smoothstep(3.,8.,vW.y+n2*3.));
+      c=mix(vec3(.42,.38,.28)*(.8+.4*n3)*(1.+er.x*.35),c,smoothstep(3.,8.,vW.y+n2*3.));
       float sn=smoothstep(300.,400.,vW.y+(n-.5)*180.)*smoothstep(.5,.66,up+(n2-.5)*.2-gully*.13);
-      c=mix(c,vec3(.86,.9,.97),sn);
+      c=mix(c,vec3(.86,.9,.97)*(1.+min(gully,0.)*.22),sn);
       diffuseColor.rgb=c*(.62+.38*smoothstep(-10.,190.,vW.y));`,
     normal: `
       normal=normalize(normal-(viewMatrix*vec4(er.y,0.,er.z,0.)).xyz*.34);
@@ -181,7 +186,7 @@ const M = {
         normal=normalize(normal-(viewMatrix*vec4(gr,0.)).xyz*.7*near*(1.-sn*.6)*(1.-g*.65));}`,
   }),
   tree: patch(new THREE.MeshLambertMaterial({ flatShading: true }), 'tree', {
-    color: 'float r=h21(floor(vI.xz+.37));diffuseColor.rgb=mix(vec3(.02,.06,.03),vec3(.07,.13,.045),r)*(.55+.6*smoothstep(1.,0.,vTop/20.));',
+    color: 'float r=h21(floor(vI.xz+.37));diffuseColor.rgb=mix(vec3(.02,.06,.03),vec3(.07,.13,.045),r)*(.55+.6*smoothstep(1.,0.,vTop/20.))*(1.+.35*grime(vW*4.,vec3(1.,0.,0.)));',
   }),
   tower: patch(new THREE.MeshLambertMaterial(), 'tower', {
     color: `
@@ -193,14 +198,15 @@ const M = {
       win=mix(.42,win,aa)*side;
       vec3 wall=mix(vec3(.10,.115,.14),vec3(.30,.24,.21),fract(seed*7.3));
       wall*=.75+.5*vn(vec2(vW.x+vW.z,vW.y)*.05);
-      diffuseColor.rgb=mix(wall*(an.y>.5?.55:1.),vec3(.03,.045,.065),win*.85);`,
+      float gr=grime(vW,vN);wall*=1.+gr*.5;
+      diffuseColor.rgb=mix(wall*(an.y>.5?.55:1.),vec3(.03,.045,.065)*(1.+gr*.4),win*.85);`,
     emissive: `
       float lit=h21(gc+floor(seed*900.)+(an.x>.5?31.:0.));
       float floorLit=h21(vec2(gc.y,seed*500.));
       float on=step(.6,lit)+step(.9,floorLit)*.8;
-      vec3 lc=mix(vec3(1.,.58,.24),vec3(.75,.9,1.),step(.72,fract(lit*17.+seed)));
+      float dirt=1.+min(gr,0.)*.35;vec3 lc=mix(vec3(1.,.58,.24),vec3(.75,.9,1.),step(.72,fract(lit*17.+seed)));
       lc*=.35+.65*fract(lit*53.);
-      vec3 e=mix(vec3(.34,.22,.12),lc*on,aa)*win*1.35;
+      vec3 e=mix(vec3(.34,.22,.12),lc*on,aa)*win*1.35*dirt;
       vec3 crown=fract(seed*13.)<.5?vec3(1.,.32,.08):vec3(.15,.75,.9);
       e+=crown*side*step(.55,fract(seed*29.))*(smoothstep(3.2,2.6,vTop)*1.6+exp(-vTop*.09)*.22);
       e+=vec3(1.,.55,.25)*side*exp(-(vW.y-8.)*.07)*.22;
@@ -217,12 +223,16 @@ const M = {
       float quay=1.-step(${RIVER + 16}.,rd);road*=1.-quay;
       vec3 walk=vec3(.085,.085,.095)*(.8+.4*vn(floor(vW.xz/5.)));
       walk=mix(walk,vec3(.03,.085,.035),smoothstep(.58,.64,vn(vW.xz*.02+7.))*step(quay,.5));
-      diffuseColor.rgb=mix(walk,vec3(.028,.03,.036),road);
+      float gk=1.-smoothstep(500.,1500.,dist);vec3 er=vec3(0.);
+      if(gk>.01){vec2 q=vW.xz*.011;float a=vn(q);vec2 dw=vec2(vn(q+vec2(.3,0.))-a,vn(q+vec2(0.,.3))-a);dw/=max(length(dw),.001);
+        er=erosion(vW.xz/19.,vec2(-dw.y,dw.x)*1.15)*gk;}
+      diffuseColor.rgb=mix(walk,vec3(.028,.03,.036),road)*(1.+er.x*mix(.6,.4,road));
       vec2 sd=100.-ac;bool alongZ=ac.x>64.&&ac.y<=64.,alongX=ac.y>64.&&ac.x<=64.;
       float s=alongZ?sd.x:sd.y,run=alongZ?vW.z:vW.x,sg=alongZ?sign(c.x):sign(c.y);
       if((alongZ||alongX)&&road>.5){
         float m=min(abs(s-9.),min(abs(s-18.),abs(s-27.)));
         diffuseColor.rgb+=.28*near*step(m,.35)*step(fract(run/14.),.5)+.3*near*step(s,.5);}`,
+    normal: 'normal=normalize(normal-(viewMatrix*vec4(er.y,0.,er.z,0.)).xyz*.05*(1.-road));',
     emissive: `
       vec3 e=vec3(0.);
       if((alongZ||alongX)&&road>.5){
@@ -237,15 +247,19 @@ const M = {
       float edge=min(abs(ac.x-66.),abs(ac.y-66.));
       e+=vec3(1.,.55,.22)*(exp(-dot(lp,lp)*.006)*exp(-edge*.05)*.34+.03);
       e+=vec3(1.,.5,.2)*quay*exp(-pow(mod(vW.z,30.)-15.,2.)*.05)*.5;
-      totalEmissiveRadiance+=e;`,
+      totalEmissiveRadiance+=e*(1.+er.x*.3);`,
   }),
   quay: patch(new THREE.MeshLambertMaterial({ color: 0x4a4744, side: THREE.DoubleSide }), 'quay', {
-    emissive: 'totalEmissiveRadiance+=vec3(1.,.5,.2)*exp(-pow(mod(vW.z,30.)-15.,2.)*.03)*.3*smoothstep(0.,8.,vW.y);',
+    color: 'float gr=grime(vW*vec3(2.,2.,2.),vN);diffuseColor.rgb*=1.+gr*.6;',
+    emissive: 'totalEmissiveRadiance+=vec3(1.,.5,.2)*exp(-pow(mod(vW.z,30.)-15.,2.)*.03)*.3*smoothstep(0.,8.,vW.y)*(1.+gr*.5);',
   }),
-  bridge: patch(new THREE.MeshLambertMaterial({ color: 0xc8391c }), 'bridge'),
+  bridge: patch(new THREE.MeshLambertMaterial({ color: 0xc8391c }), 'bridge', {
+    color: 'float gr=grime(vW*2.,vN);diffuseColor.rgb=mix(diffuseColor.rgb*(1.+gr*.25),vec3(.16,.06,.03),smoothstep(-.2,-.85,gr)*.65);',
+  }),
   bridgeCity: patch(new THREE.MeshLambertMaterial({ color: 0x53616e }), 'bridgeCity', {
+    color: 'float gr=grime(vW*2.,vN);diffuseColor.rgb*=1.+gr*.5;',
     emissive: `float bl=exp(-pow(mod(vW.x,16.)-8.,2.)*.25)*step(abs(vN.y),.5)*step(vW.y,70.);
-      totalEmissiveRadiance+=vec3(1.,.62,.28)*bl*1.6+vec3(.1,.45,.6)*smoothstep(60.,150.,vW.y)*.35;`,
+      totalEmissiveRadiance+=vec3(1.,.62,.28)*bl*1.6+vec3(.1,.45,.6)*smoothstep(60.,150.,vW.y)*.35*(1.+gr*.4);`,
   }),
 };
 const rawShader = (vert, frag, o = {}) => new THREE.ShaderMaterial(Object.assign({ uniforms: U, vertexShader: vert, fragmentShader: GLSL + frag }, o));
@@ -256,6 +270,9 @@ M.water = rawShader(VW, `varying vec3 vW;void main(){
   float k=1./(1.+l*.0035);vec2 p=vW.xz;
   float a=vn(p*.09+vec2(uTime*.7,uTime*.4)),b=vn(p*.23-vec2(uTime*.9,uTime*.2)),c=vn(p*.6+uTime);
   vec3 n=normalize(vec3((a-.5)*.42+(b-.5)*.3+(c-.5)*.14*k,1.,(b-.5)*.42+(a-.5)*.22+(c-.5)*.14*k));
+  float fk=1.-smoothstep(250.,1100.,l);
+  if(fk>.01){float sl=(riverX(p.y+4.)-riverX(p.y-4.))/8.;vec2 ac=normalize(vec2(1.,-sl));vec3 er=erosion(vec2(p.x-riverX(p.y),p.y*.35+uTime*5.)/13.,vec2(1.2,0.));
+    n=normalize(n+vec3(ac.x,0.,ac.y)*er.y*.022*fk);}
   vec3 r=reflect(v,n);r.y=abs(r.y);
   float fr=.06+.94*pow(1.-max(dot(-v,n),0.),4.);
   vec3 deep=mix(uZen*.28,vec3(.02,.26,.30),.55);
@@ -266,6 +283,9 @@ M.waterCity = rawShader(VW, `varying vec3 vW;void main(){
   vec3 v=vW-cameraPosition;float l=length(v);v/=l;vec2 p=vW.xz;
   float a=vn(p*.1+vec2(uTime*.6,uTime*.3)),b=vn(p*.27-uTime*.7);
   vec3 n=normalize(vec3((a-.5)*.3+(b-.5)*.2,1.,(b-.5)*.3+(a-.5)*.2));
+  float fk=1.-smoothstep(250.,1100.,l);
+  if(fk>.01){float sl=(riverX(p.y+4.)-riverX(p.y-4.))/8.;vec2 ac=normalize(vec2(1.,-sl));vec3 er=erosion(vec2(p.x-riverX(p.y),p.y*.35+uTime*5.)/13.,vec2(1.2,0.));
+    n=normalize(n+vec3(ac.x,0.,ac.y)*er.y*.018*fk);}
   vec3 r=reflect(v,n);r.y=abs(r.y);
   float fr=.08+.92*pow(1.-max(dot(-v,n),0.),4.);
   vec3 col=mix(vec3(.02,.05,.075),skyCol(r),fr*.85);
@@ -277,9 +297,11 @@ M.sky = rawShader(`varying vec3 vD;void main(){vD=position;vec4 p=projectionMatr
   varying vec3 vD;uniform float uNight;void main(){vec3 d=normalize(vD),c=skyCol(d);
   if(d.y>.01){vec2 p=d.xz/(d.y+.12)*1.5+uTime*.006;float q=0.,a=.5;
     for(int i=0;i<5;i++){q+=a*vn(p);p=p*2.1+3.7;a*=.5;}
+    vec2 cp=d.xz/(d.y+.12)*1.5+uTime*.006;float c0=vn(cp*1.3);vec2 cg=vec2(vn(cp*1.3+vec2(.2,0.))-c0,vn(cp*1.3+vec2(0.,.2))-c0);
+    float ce=erosion(cp*3.2,vec2(-cg.y,cg.x)/max(length(cg),.001)*1.1).x;q+=ce*.075*smoothstep(.04,.25,d.y);
     float cl=smoothstep(.5,.78,q)*smoothstep(.02,.22,d.y);
     vec3 cc=mix(mix(uHor*1.05,uZen*1.5+uHor*.25,uNight*.75),vec3(1.),.55*(1.-uNight))+uGlow*pow(max(dot(d,uSun),0.),3.)*.45;
-    c=mix(c,cc*(1.-.22*smoothstep(.6,.95,q)),cl*mix(.85,.4,uNight));
+    c=mix(c,cc*(1.+ce*.05)*(1.-.22*smoothstep(.6,.95,q)),cl*mix(.85,.4,uNight));
     vec2 sp=d.xz/(d.y+.3)*140.;float st=step(.9965,h21(floor(sp)));
     c+=st*uNight*smoothstep(.12,.6,d.y)*(1.-cl)*smoothstep(.5,.1,length(fract(sp)-.5));}
   c+=uGlow*smoothstep(.9993,.99965,dot(d,uSun))*1.4;

@@ -52,7 +52,12 @@ const JET_GEO = (() => {
   return { body: merge(body), accent: merge(accent), dark: merge(dark), glass: merge(glass) };
 })();
 
-const jetMat = (color, o = {}) => patch(new THREE.MeshPhongMaterial(Object.assign({ color, flatShading: true, side: THREE.DoubleSide, shininess: 60, specular: 0x555555 }, o)), 'jet');
+const jetMat = (color, o = {}) => patch(new THREE.MeshPhongMaterial(Object.assign({ color, flatShading: true, side: THREE.DoubleSide, shininess: 60, specular: 0x555555 }, o)), 'jet', {
+  // Erosionsrauschen in Jet-Koordinaten: Schlieren entlang der Luftströmung
+  color: `float js=erosion(vec2(vL.x*1.5+vL.y*1.1,vL.z*.24),vec2(1.3,.1)).x,jf=erosion(vec2(vL.x*4.+vL.y*3.,vL.z*.6+9.),vec2(1.2,.15)).x;
+    float jw=js*.6+jf*.4;diffuseColor.rgb*=1.+jw*.16;
+    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.10,.09,.085),smoothstep(-.1,-.8,jw)*(.22+.3*smoothstep(2.,8.,vL.z)));`,
+});
 const flameMat = () => new THREE.ShaderMaterial({
   uniforms: { p: { value: .4 }, t: U.uTime, c: { value: new THREE.Vector3(1, .45, .12) } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
   vertexShader: 'varying float v;uniform float p,t;void main(){v=position.z;vec3 q=position;q.z*=(1.2+p*7.)*(.92+.08*sin(t*90.));q.xy*=.8+p*.35;gl_Position=projectionMatrix*modelViewMatrix*vec4(q,1.);}',
