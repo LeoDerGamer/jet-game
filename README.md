@@ -23,7 +23,7 @@ Tiefflug nah an Boden, Fels oder Häusern gibt Bonuspunkte, ebenso das Durchbrec
 | Q / E | Fassrolle (weicht Schüssen aus) |
 | C / P / M | Kamera / Pause / Ton |
 
-Auf dem Handy: links auf dem Bildschirm steuern, rechts die Tasten. Oder im Menü unter „Lenkung“ auf „Neigen“ stellen und das Handy bewegen (braucht HTTPS und die Erlaubnis für den Bewegungssensor). Gamepads funktionieren auch.
+Auf dem Handy: links auf dem Bildschirm steuern, rechts die Tasten. Gamepads funktionieren auch.
 
 ## Aufbau
 

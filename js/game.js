@@ -19,7 +19,7 @@ function resize() {
 }
 addEventListener('resize', resize); resize();
 
-const opt = Object.assign({ map: 'gebirge', mode: 'mission', paint: 'signal', inv: false, steer: 'finger' }, store.get('opt', {}));
+const opt = Object.assign({ map: 'gebirge', mode: 'mission', paint: 'signal', inv: false }, store.get('opt', {}));
 if (!MAPS[opt.map]) opt.map = 'gebirge'; if (!PAINTS[opt.paint]) opt.paint = 'signal';
 const best = store.get('best', {});
 const jet = makeJet(PAINTS[opt.paint], world.glowTex); scene.add(jet);
@@ -136,50 +136,12 @@ const stickUp = e => { if (e.pointerId === touch.id) { touch.id = null; touch.x 
 gl.addEventListener('pointerup', stickUp); gl.addEventListener('pointercancel', stickUp);
 document.querySelectorAll('#touch button').forEach(b => {
   const k = b.dataset.k, off = () => { btn[k] = false; b.classList.remove('on'); };
-  b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); btn[k] = true; b.classList.add('on'); if (k === 'missile') launch(); if (k === 'roll') roll(touch.x + (opt.steer === 'neigen' ? Tilt.x : 0) > 0 ? -1 : 1); });
+  b.addEventListener('pointerdown', e => { e.preventDefault(); b.setPointerCapture(e.pointerId); btn[k] = true; b.classList.add('on'); if (k === 'missile') launch(); if (k === 'roll') roll(touch.x > 0 ? -1 : 1); });
   b.addEventListener('pointerup', off); b.addEventListener('pointercancel', off);
 });
-
-/* ---------- Lenken durch Neigen ---------- */
-const Tilt = {
-  x: 0, y: 0, roll: 0, pitch: 0, mid: null, seen: 0, on: false, perms: null, ok: true,
-  listen() { if (!this.on) { this.on = true; addEventListener('deviceorientation', e => this.read(e)); } },
-  /* Rechnet aus, wo "oben" im Bildschirm liegt. Klappt dadurch hochkant und quer gleich. */
-  read(e) {
-    if (e.beta === null || e.gamma === null) return;
-    const R = Math.PI / 180, b = e.beta * R, g = e.gamma * R, a = ((screen.orientation && screen.orientation.angle) ?? window.orientation ?? 0) * R;
-    const ux = -Math.cos(b) * Math.sin(g), uy = Math.sin(b), uz = Math.cos(b) * Math.cos(g);
-    this.roll = Math.asin(clamp(ux * Math.cos(a) - uy * Math.sin(a), -1, 1)); this.pitch = Math.atan2(uz, ux * Math.sin(a) + uy * Math.cos(a)); this.seen = performance.now();
-    if (!this.mid) { this.mid = [this.roll, this.pitch]; this.x = this.y = 0; }
-    const dead = (v, max) => { const q = Math.abs(v), z = .04; return q < z ? 0 : Math.sign(v) * Math.min(1, (q - z) / (max - z)); }, d = this.pitch - this.mid[1];
-    this.x = lerp(this.x, dead(this.mid[0] - this.roll, .45), .4); this.y = lerp(this.y, dead(-Math.atan2(Math.sin(d), Math.cos(d)), .36), .4);
-  },
-  centre() { this.mid = null; this.x = this.y = 0; },
-  alive() { return performance.now() - this.seen < 1000; },
-  /* Muss direkt aus einem Fingertipp kommen, sonst fragt das iPhone nicht nach Erlaubnis. */
-  async enable() {
-    try {
-      if (this.perms && !this.ok) { await this.perms.request(['motion']); this.ok = await this.perms.state('motion') === 'granted'; }
-      const D = window.DeviceOrientationEvent; if (!D) return false;
-      if (D.requestPermission && await D.requestPermission() !== 'granted') return false;
-      this.listen(); await new Promise(r => setTimeout(r, 1200)); return this.alive();
-    } catch (e) { return false; }
-  },
-};
-if (window.claude && window.claude.use) window.claude.use('permissions').then(async p => { if (p) { Tilt.ok = await p.state('motion') === 'granted'; Tilt.perms = p; } }).catch(() => {});
-function steerNote(t) { $('steerMsg').textContent = t; $('steerMsg').hidden = !t; if (t) $('steerMsg').scrollIntoView({ block: 'center' }); }
-async function chooseSteer(k) {
-  if (k !== 'neigen') return steerNote('');
-  steerNote('Bewegungssensor wird geprüft …');
-  if (await Tilt.enable()) return steerNote(opt.steer === 'neigen' ? 'Neigen ist an. Schalte am besten die automatische Bildschirmdrehung aus.' : '');
-  if (opt.steer !== 'neigen') return;
-  opt.steer = 'finger'; store.set('opt', opt); buildMenu(); steerNote('Kein Zugriff auf den Bewegungssensor. In der Claude-App ist er gesperrt: Öffne das Spiel in Safari oder Chrome und erlaube die Bewegung.');
-}
-addEventListener('orientationchange', () => Tilt.centre());
 const padWas = {};
 function input() {
   const i = { x: (keys.r ? 1 : 0) - (keys.l ? 1 : 0) + touch.x, y: (keys.u ? 1 : 0) - (keys.d ? 1 : 0) + touch.y, boost: keys.boost || btn.boost, brake: keys.brake || btn.brake, fire: keys.fire || btn.fire };
-  if (opt.steer === 'neigen' && touch.id === null && Tilt.alive()) { i.x += Tilt.x; i.y += Tilt.y; }
   const g = navigator.getGamepads && [...navigator.getGamepads()].find(q => q && q.connected);
   if (g) {
     const dz = v => Math.abs(v) < .14 ? 0 : v, on = n => g.buttons[n] && g.buttons[n].value > .4, hit = (n, f) => { const v = on(n); if (v && !padWas[n]) f(); padWas[n] = v; };
@@ -370,7 +332,6 @@ function clearFight() { foes.forEach(f => { f.on = false; f.m.visible = false; }
 function loadMap(id) { world.setMap(id); P.pos.set(riverX(0), 104, 0); world.update(P.pos.x, P.pos.z, 24); trails.forEach(t => t.clear()); }
 function mode(s) { state = s; body.classList.toggle('menu', s === 'menu'); body.classList.toggle('fly', s === 'fly'); body.classList.toggle('ended', s === 'end' || s === 'pause'); $('panel').hidden = s !== 'end' && s !== 'pause'; rings.forEach(r => r.visible = s !== 'menu'); }
 function start() {
-  if (opt.steer === 'neigen') { Tilt.centre(); if (!Tilt.alive()) Tilt.enable().then(ok => { if (!ok && state === 'fly') say('Neigen geht hier nicht, lenke mit dem Finger'); }); }
   Snd.init(); clearFight(); Object.assign(G, { time: 35, score: 0, combo: 0, rings: 0, kills: 0, near: 0, next: 0, top: 0, spawn: 7, maxCombo: 0 });
   Object.assign(P, { fuel: 1, ammo: 4, reload: 0, dead: 0, vp: 0, boost: 0 }); P.pos.set(riverX(0), 112, 0); respawn(); G.next = 0; layRings();
   world.update(P.pos.x, P.pos.z, 200); cy.shake = 0; touch.x = touch.y = 0; for (const k in keys) keys[k] = false; for (const k in btn) btn[k] = false;
@@ -378,7 +339,7 @@ function start() {
 }
 function panel(title, html, go, f) { $('pTitle').textContent = title; $('pStats').innerHTML = html; $('pGo').textContent = go; $('pGo').onclick = f; if (state === 'pause') $('pGo').focus({ preventScroll: true }); }
 function pause() { if (state !== 'fly') return; mode('pause'); Snd.engine(0, 0, false); panel('Pause', '', 'Weiterfliegen', resume); }
-function resume() { Tilt.centre(); Snd.init(); mode('fly'); document.activeElement && document.activeElement.blur(); }
+function resume() { Snd.init(); mode('fly'); document.activeElement && document.activeElement.blur(); }
 function finish() {
   mode('end'); Snd.engine(0, 0, false); const old = best[opt.map] || 0, rec = G.score > old; if (rec) { best[opt.map] = G.score; store.set('best', best); }
   Snd.tone(520, 520, .2, .2); Snd.tone(390, 390, .5, .2, 'sine', .2);
@@ -401,7 +362,6 @@ function buildMenu() {
   };
   group('maps', 'map', Object.entries(MAPS), (k, v) => `${v.name}<small>${best[k] ? 'Rekord ' + (+best[k]).toLocaleString('de-DE') : 'Noch kein Rekord'}</small>`, loadMap);
   group('modes', 'mode', [['mission', ['Mission', 'Ringe und Drohnen auf Zeit']], ['frei', ['Freiflug', 'Ohne Zeit, ohne Gegner']]], (k, v) => `${v[0]}<small>${v[1]}</small>`);
-  group('steer', 'steer', [['finger', ['Finger', 'Auf dem Bildschirm ziehen']], ['neigen', ['Neigen', 'Handy bewegen']]], (k, v) => `${v[0]}<small>${v[1]}</small>`, chooseSteer);
   group('paints', 'paint', Object.entries(PAINTS), (k, v) => `<i style="background:linear-gradient(135deg,#${v.body.toString(16).padStart(6, 0)} 50%,#${v.accent.toString(16).padStart(6, 0)} 50%)"></i>${v.name}`, k => jet.userData.paint(PAINTS[k]));
 }
 $('start').onclick = start; $('pMenu').onclick = toMenu; $('bPause').onclick = pause; $('bCam').onclick = e => { swapCam(); e.currentTarget.blur(); }; $('bMute').onclick = e => { Snd.init(); mute(); e.currentTarget.blur(); };
@@ -438,6 +398,6 @@ function loop(t) {
   step(dt); draw();
 }
 buildMenu(); mode('menu'); layRings(); loadMap(opt.map); world.update(P.pos.x, P.pos.z, 200);
-window.__jet = { P, G, step, draw, start, opt, loadMap, foes, world, spawnFoe, ringData, rings, keys, touch, Tilt, launch, renderer, get state() { return state; } };
+window.__jet = { P, G, step, draw, start, opt, loadMap, foes, world, spawnFoe, ringData, rings, keys, touch, launch, renderer, get state() { return state; } };
 requestAnimationFrame(loop);
 }
