@@ -10,7 +10,7 @@ const MACH1 = 340, CRUISE = 180, SLOW = 95, FAST = 372, CEIL = 1500;
 const renderer = new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true, powerPreference: 'high-performance' });
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.15;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(65, 1, .8, 9000);
-const world = new World(scene), fx = new Particles(scene), clouds = new Clouds(scene), hud = $('hud').getContext('2d');
+const world = new World(scene), fx = new Particles(scene), clouds = new Clouds(scene), post = new Post(clouds), hud = $('hud').getContext('2d');
 let W = 0, H = 0, ratio = Math.min(devicePixelRatio || 1, 1.75);
 function resize() {
   W = innerWidth; H = innerHeight; renderer.setPixelRatio(ratio); renderer.setSize(W, H, false);
@@ -19,10 +19,11 @@ function resize() {
 }
 addEventListener('resize', resize); resize();
 
-const opt = Object.assign({ map: 'gebirge', mode: 'mission', paint: 'signal', inv: false }, store.get('opt', {}));
+const opt = Object.assign({ map: 'gebirge', mode: 'mission', paint: 'signal', inv: false, blur: !CALM }, store.get('opt', {}));
 if (!MAPS[opt.map]) opt.map = 'gebirge'; if (!PAINTS[opt.paint]) opt.paint = 'signal';
 const best = store.get('best', {});
-const jet = makeJet(PAINTS[opt.paint], world.glowTex); scene.add(jet);
+const jet = makeJet(PAINTS[opt.paint], world.glowTex); scene.add(jet); post.blur = opt.blur;
+jet.children.forEach(o => { if (o.isMesh && !o.material.transparent) o.layers.enable(JET_LAYER); });
 const trails = [new Ribbon(scene), new Ribbon(scene)];
 const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: world.glowTex, color: 0, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
 scene.add(shadow);
@@ -329,7 +330,7 @@ function drawDom() {
 
 /* ---------- Ablauf ---------- */
 function clearFight() { foes.forEach(f => { f.on = false; f.m.visible = false; }); missiles.splice(0).forEach(m => scene.remove(m.m)); for (const s of [shots, bolts]) s.l.forEach(b => b.life = 0); }
-function loadMap(id) { world.setMap(id); P.pos.set(riverX(0), 104, 0); world.update(P.pos.x, P.pos.z, 24); trails.forEach(t => t.clear()); }
+function loadMap(id) { world.setMap(id); post.setMap(id); P.pos.set(riverX(0), 104, 0); world.update(P.pos.x, P.pos.z, 24); trails.forEach(t => t.clear()); }
 function mode(s) { state = s; body.classList.toggle('menu', s === 'menu'); body.classList.toggle('fly', s === 'fly'); body.classList.toggle('ended', s === 'end' || s === 'pause'); $('panel').hidden = s !== 'end' && s !== 'pause'; rings.forEach(r => r.visible = s !== 'menu'); }
 function start() {
   Snd.init(); clearFight(); Object.assign(G, { time: 35, score: 0, combo: 0, rings: 0, kills: 0, near: 0, next: 0, top: 0, spawn: 7, maxCombo: 0 });
@@ -366,9 +367,10 @@ function buildMenu() {
 }
 $('start').onclick = start; $('pMenu').onclick = toMenu; $('bPause').onclick = pause; $('bCam').onclick = e => { swapCam(); e.currentTarget.blur(); }; $('bMute').onclick = e => { Snd.init(); mute(); e.currentTarget.blur(); };
 $('inv').checked = opt.inv; $('inv').onchange = e => { opt.inv = e.target.checked; store.set('opt', opt); };
+$('blur').checked = opt.blur; $('blur').onchange = e => { opt.blur = post.blur = e.target.checked; store.set('opt', opt); };
 
 /* ---------- Hauptschleife ---------- */
-let slow = 0, frames = 0;
+let slow = 0, frames = 0, frameDt = .0167;
 function step(dt) {
   if (state === 'menu') attract(dt); else if (state === 'fly') fly(dt);
   if (state !== 'pause') {
@@ -392,14 +394,14 @@ function draw() {
   dustGeo.attributes.position.needsUpdate = true;
   fx.mat.uniforms.h.value = H * ratio / 2 / Math.tan(camera.fov * Math.PI / 360);
   clouds.render(renderer, scene, camera, W * ratio, H * ratio);
-  renderer.render(scene, camera); drawHud(); if (state === 'fly') { drawDom(); Snd.engine(P.dead ? 0 : P.speed, P.boost || 0, !P.dead); }
+  renderer.render(scene, camera); post.render(renderer, camera, frameDt, clamp((P.speed - 200) / 170, 0, 1)); drawHud(); if (state === 'fly') { drawDom(); Snd.engine(P.dead ? 0 : P.speed, P.boost || 0, !P.dead); }
 }
 function loop(t) {
-  requestAnimationFrame(loop); const raw = (t - lastT) / 1000; lastT = t; const dt = clamp(raw, .001, .05);
-  if (raw < .2) { slow += raw; if (++frames === 90) { const a = slow / 90; if (a > .024) { if (clouds.quality > 1) clouds.quality = 1; else if (ratio > .75) { ratio = Math.max(.75, ratio * .82); resize(); } else if (world.radius > 4) { world.radius = 4; U.uFog.value = .0006; } else if (a > .03) clouds.quality = 0; } slow = frames = 0; } }
+  requestAnimationFrame(loop); const raw = (t - lastT) / 1000; lastT = t; const dt = frameDt = clamp(raw, .001, .05);
+  if (raw < .2) { slow += raw; if (++frames === 90) { const a = slow / 90; if (a > .024) { if (clouds.quality > 1) clouds.quality = 1; else if (ratio > .75) { ratio = Math.max(.75, ratio * .82); resize(); } else if (world.radius > 4) { world.radius = 4; U.uFog.value = .0006; } else if (a > .03) { if (clouds.quality) clouds.quality = 0; else post.blur = false; } } slow = frames = 0; } }
   step(dt); draw();
 }
 buildMenu(); mode('menu'); layRings(); loadMap(opt.map); world.update(P.pos.x, P.pos.z, 200);
-window.__jet = { P, G, step, draw, start, opt, loadMap, foes, world, clouds, camera, spawnFoe, ringData, rings, keys, touch, launch, renderer, get state() { return state; } };
+window.__jet = { P, G, step, draw, start, opt, loadMap, foes, world, clouds, post, camera, spawnFoe, ringData, rings, keys, touch, launch, renderer, get state() { return state; } };
 requestAnimationFrame(loop);
 }

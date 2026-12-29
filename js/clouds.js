@@ -36,10 +36,11 @@ function cloudNoise(N = 48) {
 }
 U.uNoise.value = cloudNoise();
 
+const JET_LAYER = 2;                         // eigener Jet: Maske für die Bewegungsunschärfe
 const CLOUD_LAYER = 1;                       // Kamera-Ebene mit allem, was Wolken verdecken kann
 class Clouds {
   constructor(scene) {
-    this.quality = 2; this.depthMat = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
+    this.quality = 2; this.jetMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthWrite: false, side: THREE.DoubleSide }); this.depthMat = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
     this.rt = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false });
     this.depth = new THREE.WebGLRenderTarget(4, 4); this.depth.depthTexture = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType);
     this.u = Object.assign({ uDepth: { value: this.depth.depthTexture }, uInv: { value: new THREE.Matrix4() }, uCamM: { value: new THREE.Matrix4() }, uCam: { value: new THREE.Vector3() }, uNF: { value: new THREE.Vector2() }, uDetail: { value: 1 } }, U);
@@ -89,16 +90,17 @@ class Clouds {
     })); this.view.frustumCulled = false; this.view.renderOrder = 1; scene.add(this.view);
   }
   render(renderer, scene, camera, w, h) {
-    this.view.visible = this.quality > 0; if (!this.quality) return;
+    this.view.visible = this.quality > 0;
     const s = this.quality > 1 ? .42 : .27, W = Math.max(8, w * s | 0), H = Math.max(8, h * s | 0);
     if (this.rt.width !== W || this.rt.height !== H) { this.rt.setSize(W, H); this.depth.setSize(W, H); this.view.material.uniforms.px.value.set(1 / W, 1 / H); }
     const u = this.u, mask = camera.layers.mask, auto = scene.matrixWorldAutoUpdate;
     u.uInv.value.copy(camera.projectionMatrixInverse); u.uCamM.value.copy(camera.matrixWorld); u.uCam.value.copy(camera.position); u.uNF.value.set(camera.near, camera.far); u.uDetail.value = this.quality > 1 ? 1 : .6;
     camera.layers.set(CLOUD_LAYER); scene.overrideMaterial = this.depthMat;
     renderer.setRenderTarget(this.depth); renderer.clear(); renderer.render(scene, camera);
-    scene.overrideMaterial = null; camera.layers.mask = mask;
+    renderer.autoClear = false; camera.layers.set(JET_LAYER); scene.overrideMaterial = this.jetMat; renderer.render(scene, camera); renderer.autoClear = true;
+    scene.overrideMaterial = null; camera.layers.mask = mask; scene.matrixWorldAutoUpdate = auto;
+    if (!this.quality) return renderer.setRenderTarget(null);
     renderer.setRenderTarget(this.rt); renderer.render(this.pass, this.cam); renderer.setRenderTarget(null);
-    scene.matrixWorldAutoUpdate = auto;
   }
 }
 /* Meldet Objekte für den Tiefendurchlauf an */
