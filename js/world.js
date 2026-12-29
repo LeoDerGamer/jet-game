@@ -157,12 +157,16 @@ const Sky = {
 /* ---------- Gemeinsame Shader-Bausteine ---------- */
 const U = {
   uWake: { value: new THREE.Vector4(0, 0, 0, 0) },      // Jet: x, z, Richtung, Stärke der Spur im Wasser
+  uNoise: { value: null },                              // 3D-Rauschen für die Wolken
+  uCloud: { value: new THREE.Vector4() },               // Wolken: Unterkante, Oberkante, Bedeckung, Schattenstärke
+  uCSun: { value: new THREE.Vector3() }, uCAmb: { value: new THREE.Vector3() }, uCLow: { value: new THREE.Vector3() },
   uSky: { value: null },                                // Tabelle der atmosphärischen Streuung
   uTime: { value: 0 }, uFog: { value: .00049 },
   uSun: { value: new THREE.Vector3(0, 1, 0) }, uHor: { value: new THREE.Vector3() },
   uZen: { value: new THREE.Vector3() }, uGlow: { value: new THREE.Vector3() },
 };
 const GLSL = `
+precision highp sampler3D;uniform sampler3D uNoise;uniform vec4 uCloud;uniform vec3 uCSun,uCAmb,uCLow;
 uniform float uTime,uFog; uniform sampler2D uSky; uniform vec3 uSun,uHor,uZen,uGlow;
 float h21(vec2 p){p=mod(p,vec2(4096.));vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
 float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
@@ -171,6 +175,19 @@ vec3 skyCol(vec3 d){float y=clamp(d.y,0.,1.),s=max(dot(d,uSun),0.);
  float az=acos(clamp(dot(normalize(d.xz+vec2(1e-5,0.)),normalize(uSun.xz)),-1.,1.))/3.14159;
  vec2 q=sqrt(vec2(az,y))*vec2(71./72.,55./56.)+vec2(.5/72.,.5/56.);
  return texture2D(uSky,q).rgb+uGlow*(pow(s,90.)*.25+pow(s,14.)*.1);}
+/* Wolkendichte an einem Punkt: große Felder, Blasenform, unten flach und oben rund, Ränder ausgefranst */
+float cloudD(vec3 p,float detail){
+ float h=(p.y-uCloud.x)/(uCloud.y-uCloud.x);if(h<0.||h>1.)return 0.;
+ p.xz+=uTime*vec2(11.,6.);
+ float cov=texture(uNoise,vec3(p.x,900.,p.z)/9200.).r*1.5-.75+uCloud.z;
+ float g=smoothstep(0.,.14,h)*smoothstep(1.,.35,h+(.5-cov)*.4);
+ float d=texture(uNoise,p*vec3(1.,1.5,1.)/1250.).r*g-(1.-cov);
+ if(d<=0.)return 0.;
+ if(detail>0.)d-=(1.-texture(uNoise,(p+uTime*vec3(3.,-4.,0.))/310.).g)*.3*detail*(1.-smoothstep(.0,.45,d));
+ return clamp(d*3.2,0.,1.);}
+/* Wolkenschatten auf dem Boden */
+float cloudShade(vec3 w){if(uCloud.w<.01)return 1.;float y=mix(uCloud.x,uCloud.y,.35);
+ vec3 p=w+uSun*max(y-w.y,0.)/max(uSun.y,.1);p.y=max(p.y,y);return 1.-uCloud.w*smoothstep(.02,.5,cloudD(p,0.));}
 /* Luftperspektive: Blau streut am stärksten, also wird Ferne zuerst bläulich und dann hell. Oben ist die Luft dünner. */
 vec3 haze(vec3 c,vec3 w){vec3 d=w-cameraPosition;float l=length(d);d/=l;d.y=max(d.y,0.);
  float x=l*uFog,air=.5*(exp(-max(w.y,0.)/1400.)+exp(-max(cameraPosition.y,0.)/1400.));
@@ -207,7 +224,7 @@ function patch(mat, key, o = {}) {
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + (o.color || ''))
       .replace('#include <normal_fragment_maps>', o.normal || '')
       .replace('#include <emissivemap_fragment>', o.emissive || '')
-      .replace('#include <fog_fragment>', 'gl_FragColor.rgb=haze(gl_FragColor.rgb,vW);');
+      .replace('#include <fog_fragment>', 'gl_FragColor.rgb=haze(gl_FragColor.rgb*cloudShade(vW),vW);');
   };
   return mat;
 }
@@ -361,7 +378,7 @@ M.water = rawShader(WATER_V, WATER_F + `void main(){
   col+=vec3(.02,.20,.18)*smoothstep(-.2,1.2,cr)*wf*(1.-fr);
   float sp=(vn(p*.35+uTime*.5)*.6+vn(p*1.1-uTime*.8)*.4),fo=smoothstep(.95,1.75,cr+sp*.75)*wf*.8+wk.z*smoothstep(.3,.75,sp+wk.z*.35)*.95;
   col=mix(col,vec3(.93,.97,1.)*(.72+.3*max(dot(n,lit),0.)),clamp(fo,0.,.92));
-  gl_FragColor=vec4(haze(col,vW),1.);}`);
+  gl_FragColor=vec4(haze(col*cloudShade(vW),vW),1.);}`);
 M.waterCity = rawShader(WATER_V, WATER_F + `void main(){
   vec3 v=vW-cameraPosition;float l=length(v);v/=l;vec2 p=vW.xz;
   float a=vn(p*.1+vec2(uTime*.6,uTime*.3)),b=vn(p*.27-uTime*.7);
@@ -374,13 +391,13 @@ M.waterCity = rawShader(WATER_V, WATER_F + `void main(){
   vec3 r=reflect(v,n);r.y=abs(r.y);
   float fr=.08+.92*pow(1.-max(dot(-v,n),0.),4.);
   vec3 col=mix(vec3(.02,.05,.075),skyCol(r),fr*.85);
-  float e=80.-abs(vW.x-riverX(vW.z));
+  float e=max(80.-abs(vW.x-riverX(vW.z)),0.);
   float ls=vn(vec2(p.y*.12+a*1.2,p.y*.01));
   col+=mix(vec3(1.,.5,.18),vec3(.2,.7,.85),step(.6,vn(vec2(p.y*.03,3.))))*smoothstep(.5,.9,ls)*exp(-e*.035)*(.45+.5*b);
   cr+=exp(-max(e,0.)*.35)*.9*(.6+.4*sin(uTime*1.3+p.y*.08));
   float sp=(vn(p*.35+uTime*.5)*.6+vn(p*1.1-uTime*.8)*.4),fo=smoothstep(.95,1.75,cr+sp*.75)*wf*.5+wk.z*smoothstep(.3,.75,sp+wk.z*.35)*.7;
   col=mix(col,mix(uHor,vec3(.8,.85,.9),.45)*.8,clamp(fo,0.,.8));
-  gl_FragColor=vec4(haze(col,vW),1.);}`);
+  gl_FragColor=vec4(haze(col*cloudShade(vW),vW),1.);}`);
 M.sky = rawShader(`varying vec3 vD;void main(){vD=position;vec4 p=projectionMatrix*vec4(mat3(viewMatrix)*position,1.);gl_Position=p.xyww;}`, `
   varying vec3 vD;uniform float uNight;void main(){vec3 d=normalize(vD),c=skyCol(d);
   if(d.y>.01){vec2 p=d.xz/(d.y+.12)*1.5+uTime*.006;float q=0.,a=.5;
@@ -389,7 +406,7 @@ M.sky = rawShader(`varying vec3 vD;void main(){vD=position;vec4 p=projectionMatr
     float ce=erosion(cp*3.2,vec2(-cg.y,cg.x)/max(length(cg),.001)*1.1).x;q+=ce*.075*smoothstep(.04,.25,d.y);
     float cl=smoothstep(.5,.78,q)*smoothstep(.02,.22,d.y);
     vec3 cc=mix(mix(uHor*1.05,uZen*1.5+uHor*.25,uNight*.75),vec3(1.),.55*(1.-uNight))+uGlow*pow(max(dot(d,uSun),0.),3.)*.45;
-    c=mix(c,cc*(1.+ce*.05)*(1.-.22*smoothstep(.6,.95,q)),cl*mix(.85,.4,uNight));
+    c=mix(c,cc*(1.+ce*.05)*(1.-.22*smoothstep(.6,.95,q)),cl*.5*mix(.85,.4,uNight));
     vec2 sp=d.xz/(d.y+.3)*140.;float st=step(.9965,h21(floor(sp)));
     c+=st*uNight*smoothstep(.12,.6,d.y)*(1.-cl)*smoothstep(.5,.1,length(fract(sp)-.5));}
   c+=uGlow*smoothstep(.9993,.99965,dot(d,uSun))*1.4;
@@ -402,12 +419,14 @@ const MAPS = {
     name: 'Gebirge', height: mountainHeight, night: 0,
     sun: [-.55, .36, -.75], glow: [1, .82, .55],
     air: { mie: 5e-6, multi: [.004, .009, .018], sunPower: 19, sat: 1.2 },
+    cloud: [490, 860, .43, .28], cloudSun: [1.0, .93, .82], cloudAmb: [.62, .71, .83], cloudLow: [.54, .61, .71],
     light: [0xffe2b8, 3.7], hemi: [0xa9d0ff, 0x57503c, 1.75],
   },
   stadt: {
     name: 'Großstadt', height: cityHeight, night: 1,
     sun: [.42, .028, -.9], glow: [1, .5, .18],
     air: { mie: 9e-6, multi: [.0025, .003, .008], sunPower: 17, sat: 1.15 },
+    cloud: [560, 960, .47, 0], cloudSun: [1.15, .50, .22], cloudAmb: [.20, .19, .30], cloudLow: [.30, .19, .20],
     light: [0xff9a5c, 2.1], hemi: [0x5f8fb5, 0x4a2f22, 1.5],
   },
 };
@@ -459,6 +478,7 @@ class World {
     this.chunks.clear(); this.bridges.clear();
     const m = this.map = MAPS[id]; this.id = id; this.city = id === 'stadt';
     U.uSun.value.set(...m.sun).normalize(); const air = Sky.build(id, m); U.uSky.value = air.tex; U.uHor.value.set(...air.hor); U.uZen.value.set(...air.zen); U.uGlow.value.set(...m.glow);
+    U.uCloud.value.set(...m.cloud); U.uCSun.value.set(...m.cloudSun); U.uCAmb.value.set(...m.cloudAmb); U.uCLow.value.set(...m.cloudLow);
     M.sky.uniforms.uNight.value = m.night;
     this.sun.position.copy(U.uSun.value); if (this.city) this.sun.position.y += .3;
     this.sun.color.setRGB(...air.sun).lerp(new THREE.Color(m.light[0]), .5);   // Sonnenlicht, gefiltert durch die Luft
@@ -482,7 +502,7 @@ class World {
     miss.sort((a, b) => a[0] - b[0]);
     for (const [, i, j, k] of miss.slice(0, budget)) {
       const c = this.city ? this.cityChunk(i, j) : this.rockChunk(i, j);
-      this.chunks.set(k, c); this.group.add(c.obj);
+      this.chunks.set(k, c); this.group.add(occludes(c.obj));
     }
     for (const [k, c] of this.chunks) {
       const d = Math.max(Math.abs(c.i - cx), Math.abs(c.j - cz));
@@ -490,7 +510,7 @@ class World {
     }
     const kb = Math.round((-z - RING_START) / RING_GAP / BRIDGE_EVERY - BRIDGE_AT / BRIDGE_EVERY);
     for (let k = kb - 2; k <= kb + 2; k++) if (!this.bridges.has(k)) {
-      const b = this.makeBridge(k); this.bridges.set(k, b); this.group.add(b.obj);
+      const b = this.makeBridge(k); this.bridges.set(k, b); this.group.add(occludes(b.obj));
     }
     for (const [k, b] of this.bridges) if (Math.abs(k - kb) > 3) { this.drop(b); this.bridges.delete(k); }
     this.street.position.x = x; this.street.position.z = z;

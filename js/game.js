@@ -10,7 +10,7 @@ const MACH1 = 340, CRUISE = 180, SLOW = 95, FAST = 372, CEIL = 1500;
 const renderer = new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true, powerPreference: 'high-performance' });
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.15;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(65, 1, .8, 9000);
-const world = new World(scene), fx = new Particles(scene), hud = $('hud').getContext('2d');
+const world = new World(scene), fx = new Particles(scene), clouds = new Clouds(scene), hud = $('hud').getContext('2d');
 let W = 0, H = 0, ratio = Math.min(devicePixelRatio || 1, 1.75);
 function resize() {
   W = innerWidth; H = innerHeight; renderer.setPixelRatio(ratio); renderer.setSize(W, H, false);
@@ -52,7 +52,7 @@ const ringData = i => {
   return { x: riverX(z) + (rnd2(i, 9) - .5) * 80, y: 48 + hi * hi * 150, z, r: 30 };
 };
 const ringGeo = new THREE.TorusGeometry(1, .045, 8, 56), rings = [];
-for (let n = 0; n < 5; n++) { const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ transparent: true, toneMapped: false, depthWrite: false, side: THREE.DoubleSide })); m.rotation.order = 'YXZ'; scene.add(m); rings.push(m); }
+for (let n = 0; n < 5; n++) { const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ transparent: true, toneMapped: false, depthWrite: false, side: THREE.DoubleSide })); m.rotation.order = 'YXZ'; m.renderOrder = 2; scene.add(m); rings.push(m); }
 function layRings() {
   rings.forEach((m, n) => {
     const i = G.next + n, d = ringData(i); m.position.set(d.x, d.y, d.z); m.rotation.y = riverYaw(d.z); m.userData = d; m.scale.setScalar(d.r);
@@ -80,7 +80,7 @@ const missiles = [], missGeo = new THREE.CylinderGeometry(.16, .16, 3, 6).rotate
 
 /* ---------- Gegner ---------- */
 const FOE = { body: 0x2a2526, accent: 0xff2a10 }, foes = [];
-for (let i = 0; i < 3; i++) { const m = makeJet(FOE, world.glowTex); m.visible = false; m.scale.setScalar(1.35); scene.add(m); foes.push({ m, on: false, p: m.position, v: new V3(), hp: 0 }); }
+for (let i = 0; i < 3; i++) { const m = makeJet(FOE, world.glowTex); m.visible = false; m.scale.setScalar(1.35); scene.add(occludes(m)); foes.push({ m, on: false, p: m.position, v: new V3(), hp: 0 }); }
 function spawnFoe() {
   const f = foes.find(q => !q.on); if (!f) return;
   Object.assign(f, { on: true, hp: 5, t: Math.random() * 9, shoot: 1.5 + Math.random() * 1.5, sp: 120 + Math.random() * 25, side: Math.random() * 6 }); f.m.visible = true;
@@ -391,14 +391,15 @@ function draw() {
   if (dustMesh.visible) for (let i = 0; i < DUST; i++) for (let a = 0; a < 3; a++) { const c = camera.position.getComponent(a), v = ((dust[i][a] - c) % 200 + 200) % 200 - 100 + c; dustPos[i * 6 + a] = v; dustPos[i * 6 + 3 + a] = v + P.fwd.getComponent(a) * P.speed * k; }
   dustGeo.attributes.position.needsUpdate = true;
   fx.mat.uniforms.h.value = H * ratio / 2 / Math.tan(camera.fov * Math.PI / 360);
+  clouds.render(renderer, scene, camera, W * ratio, H * ratio);
   renderer.render(scene, camera); drawHud(); if (state === 'fly') { drawDom(); Snd.engine(P.dead ? 0 : P.speed, P.boost || 0, !P.dead); }
 }
 function loop(t) {
   requestAnimationFrame(loop); const raw = (t - lastT) / 1000; lastT = t; const dt = clamp(raw, .001, .05);
-  if (raw < .2) { slow += raw; if (++frames === 90) { const a = slow / 90; if (a > .024) { if (ratio > .75) { ratio = Math.max(.75, ratio * .82); resize(); } else if (world.radius > 4) { world.radius = 4; U.uFog.value = .0006; } } slow = frames = 0; } }
+  if (raw < .2) { slow += raw; if (++frames === 90) { const a = slow / 90; if (a > .024) { if (clouds.quality > 1) clouds.quality = 1; else if (ratio > .75) { ratio = Math.max(.75, ratio * .82); resize(); } else if (world.radius > 4) { world.radius = 4; U.uFog.value = .0006; } else if (a > .03) clouds.quality = 0; } slow = frames = 0; } }
   step(dt); draw();
 }
 buildMenu(); mode('menu'); layRings(); loadMap(opt.map); world.update(P.pos.x, P.pos.z, 200);
-window.__jet = { P, G, step, draw, start, opt, loadMap, foes, world, spawnFoe, ringData, rings, keys, touch, launch, renderer, get state() { return state; } };
+window.__jet = { P, G, step, draw, start, opt, loadMap, foes, world, clouds, camera, spawnFoe, ringData, rings, keys, touch, launch, renderer, get state() { return state; } };
 requestAnimationFrame(loop);
 }

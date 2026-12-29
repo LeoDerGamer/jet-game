@@ -28,6 +28,7 @@ Auf dem Handy: links auf dem Bildschirm steuern, rechts die Tasten. Gamepads fun
 ## Aufbau
 
 - `js/world.js`: Gelände, atmosphärische Streuung (`Sky`), Wellen-Shader (`WAVES`), Erosionsrauschen (`erode`, `erosion`, `grime`), Stadt, Brücken, Himmel, Shader
+- `js/clouds.js`: volumetrische Wolken (Raymarching)
 - `js/jet.js`: Jet-Modell, Partikel, Klang
 - `js/game.js`: Flug, Gegner, Ringe, Anzeige, Menü
 - `lib/`: [Three.js](https://threejs.org) r160 (MIT), Schrift Saira (OFL)
