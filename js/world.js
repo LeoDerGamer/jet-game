@@ -3,7 +3,7 @@
 'use strict';
 
 const CH = 800;          // Kantenlänge einer Kachel in Metern
-const SEG = 32;          // Gitterpunkte pro Kachel
+const SEG = 40;          // Gitterpunkte pro Kachel
 const CELL = CH / SEG;
 const RIVER = 80;        // halbe Flussbreite in der Stadt
 const STREET_Y = 8;      // Höhe der Straßen über dem Wasser
@@ -57,7 +57,7 @@ const riverYaw = z => Math.atan(riverSlope(z));
 const ringZ = i => -(RING_START + i * RING_GAP);
 const bridgeZ = k => ringZ(k * BRIDGE_EVERY + BRIDGE_AT);
 
-function mountainHeight(x, z) {
+function baseHeight(x, z) {
   const sl = riverSlope(z), dp = Math.abs(x - riverX(z)) / Math.sqrt(1 + sl * sl);
   const d = dp + noise(x / 260, z / 260) * 70 * ss(50, 160, dp);
   const wall = ss(62, 430, d);
@@ -67,6 +67,39 @@ function mountainHeight(x, z) {
     h += wall * (45 + (.3 + .7 * side) * Math.pow(ridged(x / 1150, z / 1150), 1.35) * 1050 + noise(x / 120, z / 120) * 14);
   }
   return h;
+}
+/* Erosionsrauschen: Streifen, die immer hangabwärts laufen, wie von Wasser ausgewaschene Rinnen.
+   (dx, dz) steht quer zum Hang. Ergebnis in ERO: Wert -1..1 und Ableitung nach x und z. */
+const ERO = [0, 0, 0];
+function erosion(x, z, dx, dz) {
+  const X = Math.floor(x), Z = Math.floor(z); let v = 0, g = 0, wt = 0;
+  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+    const a = X + i, b = Z + j, h = rnd2(a, b);
+    const px = x - a - .25 - h * .5, pz = z - b - .25 - (h * 57.31 % 1) * .5;
+    let w = 1 - (px * px + pz * pz) / 1.5625; if (w <= 0) continue;
+    w *= w * w; const m = (px * dx + pz * dz) * 6.2832;
+    v += Math.cos(m) * w; g -= Math.sin(m) * w; wt += w;
+  }
+  ERO[0] = v / wt; g *= 6.2832 / wt; ERO[1] = g * dx; ERO[2] = g * dz;
+}
+/* Gräbt Rinnen in den Hang: h = Grundhöhe, sx/sz = Gefälle. Jede Stufe folgt dem Gefälle der vorigen,
+   dadurch verzweigen sich die Rinnen. Talboden und Flussufer bleiben frei. */
+let eroded = 0;                              // -1 = Rinne, 1 = Grat, für die Färbung
+function erode(x, z, h, sx, sz) {
+  const mask = ss(14, 110, h) * ss(.12, .8, Math.hypot(sx, sz)); eroded = 0;
+  if (mask <= 0) return h;
+  let amp = 34 * mask, f = 1 / 210, out = h;
+  for (let o = 0; o < 2; o++) {
+    const l = Math.hypot(sx, sz) + 1e-6, k = 1.15;
+    erosion(x * f + o * 31.7, z * f - o * 17.3, -sz / l * k, sx / l * k);
+    out += (ERO[0] - .25) * amp; eroded += ERO[0] * mask * (o ? .4 : .6);
+    sx += ERO[1] * amp * f; sz += ERO[2] * amp * f; amp *= .5; f *= 2.1;
+  }
+  return out;
+}
+/* Endgültige Höhe an einem Gitterpunkt */
+function mountainHeight(x, z) {
+  return erode(x, z, baseHeight(x, z), (baseHeight(x + CELL, z) - baseHeight(x - CELL, z)) / (2 * CELL), (baseHeight(x, z + CELL) - baseHeight(x, z - CELL)) / (2 * CELL));
 }
 const cityHeight = (x, z) => Math.abs(x - riverX(z)) < RIVER ? -6 : STREET_Y;
 
@@ -89,6 +122,11 @@ vec3 haze(vec3 c,vec3 w){vec3 d=w-cameraPosition;float l=length(d);d/=l;d.y=max(
 float vn3(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);vec2 a=i.xz+i.y*37.,b=a+37.;
  float u=mix(mix(h21(a),h21(a+vec2(1,0)),f.x),mix(h21(a+vec2(0,1)),h21(a+vec2(1,1)),f.x),f.z);
  float v=mix(mix(h21(b),h21(b+vec2(1,0)),f.x),mix(h21(b+vec2(0,1)),h21(b+vec2(1,1)),f.x),f.z);return mix(u,v,f.y);}
+vec3 erosion(vec2 x,vec2 dir){vec2 c=floor(x);vec3 a=vec3(0.);float t=0.;
+ for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){vec2 q=c+vec2(i,j);float h=h21(q);
+  vec2 p=x-q-.25-.5*vec2(h,fract(h*57.31));float w=max(0.,1.-dot(p,p)/1.5625);w*=w*w;
+  float m=dot(p,dir)*6.2832;a+=vec3(cos(m),-sin(m)*dir)*w;t+=w;}
+ return a/t;}
 float riverX(float z){return 420.*sin(z/900.)+85.*sin(z/270.+1.);}
 `;
 /* Erweitert ein Three.js-Material um Weltkoordinaten, eigene Farben und unseren Dunst. */
@@ -97,15 +135,15 @@ function patch(mat, key, o = {}) {
   mat.onBeforeCompile = s => {
     Object.assign(s.uniforms, U);
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vW,vN,vI;varying float vTop;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vW,vN,vI;varying float vTop;' + (o.vertPars || ''))
       .replace('#include <fog_vertex>', `
         vec4 wp=vec4(transformed,1.);vN=objectNormal;vI=vec3(0.);vTop=0.;
         #ifdef USE_INSTANCING
           vI=instanceMatrix[3].xyz;vTop=(.5-position.y)*length(instanceMatrix[1].xyz);wp=instanceMatrix*wp;
         #endif
-        wp=modelMatrix*wp;vW=wp.xyz;`);
+        wp=modelMatrix*wp;vW=wp.xyz;` + (o.vert || ''));
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vW,vN,vI;varying float vTop;' + GLSL)
+      .replace('#include <common>', '#include <common>\nvarying vec3 vW,vN,vI;varying float vTop;' + (o.fragPars || '') + GLSL)
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + (o.color || ''))
       .replace('#include <normal_fragment_maps>', o.normal || '')
       .replace('#include <emissivemap_fragment>', o.emissive || '')
@@ -117,21 +155,27 @@ function patch(mat, key, o = {}) {
 /* ---------- Materialien ---------- */
 const M = {
   rock: patch(new THREE.MeshLambertMaterial(), 'rock', {
+    vertPars: 'attribute float ero;varying float vE;', vert: 'vE=ero;', fragPars: 'varying float vE;',
     color: `
       float dist=distance(vW,cameraPosition),near=1.-smoothstep(500.,1600.,dist);
       float n=vn(vW.xz*.013),n2=vn(vW.xz*.07),n3=near>.01?mix(.5,vn3(vW*.42),near):.5;
-      float up=normalize(vN).y;
+      vec3 nn=normalize(vN);float up=nn.y,steep=smoothstep(.93,.72,up);
+      float eroNear=(1.-smoothstep(900.,2200.,dist))*steep;vec3 er=vec3(0.);
+      if(eroNear>.01){vec2 dw=nn.xz/max(length(nn.xz),.001);er=erosion(vW.xz/44.,vec2(-dw.y,dw.x)*1.2)*eroNear;}
+      float gully=clamp(vE*.75+er.x*.4,-1.,1.);
       float band=vn(vec2(vW.y*.085+n*3.,n2*1.5));
       vec3 rock=mix(vec3(.13,.115,.115),vec3(.36,.31,.27),band*.7+n3*.3);
       vec3 grass=mix(vec3(.045,.10,.03),vec3(.17,.22,.055),n*.6+n3*.4);
       vec3 wood=mix(vec3(.018,.05,.028),vec3(.04,.09,.04),n3);
-      float g=smoothstep(.62,.8,up+(n2-.5)*.16)*(1.-smoothstep(210.,340.,vW.y+(n-.5)*150.));
+      rock*=1.+gully*.34;rock=mix(rock,vec3(.30,.27,.23),smoothstep(-.25,-.8,gully)*.35);
+      float g=smoothstep(.62,.8,up+(n2-.5)*.16+gully*.05)*(1.-smoothstep(210.,340.,vW.y+(n-.5)*150.));
       vec3 c=mix(rock,mix(grass,wood,smoothstep(.42,.62,n2*.4+n*.6)),g);
       c=mix(vec3(.42,.38,.28)*(.8+.4*n3),c,smoothstep(3.,8.,vW.y+n2*3.));
-      float sn=smoothstep(300.,400.,vW.y+(n-.5)*180.)*smoothstep(.5,.66,up+(n2-.5)*.2);
+      float sn=smoothstep(300.,400.,vW.y+(n-.5)*180.)*smoothstep(.5,.66,up+(n2-.5)*.2-gully*.13);
       c=mix(c,vec3(.86,.9,.97),sn);
       diffuseColor.rgb=c*(.62+.38*smoothstep(-10.,190.,vW.y));`,
     normal: `
+      normal=normalize(normal-(viewMatrix*vec4(er.y,0.,er.z,0.)).xyz*.34);
       if(near>.01){vec3 q=vW*vec3(.13,.2,.13);float a=vn3(q);
         vec3 gr=vec3(vn3(q+vec3(.4,0.,0.))-a,vn3(q+vec3(0.,.4,0.))-a,vn3(q+vec3(0.,0.,.4))-a);
         normal=normalize(normal-(viewMatrix*vec4(gr,0.)).xyz*.7*near*(1.-sn*.6)*(1.-g*.65));}`,
@@ -335,8 +379,13 @@ class World {
   }
 
   rockChunk(ci, cj) {
-    const n = SEG + 1, w = n + 2, H = new Float32Array(w * w), ox = ci * CH, oz = cj * CH;
-    for (let j = 0; j < w; j++) for (let i = 0; i < w; i++) H[j * w + i] = mountainHeight(ox + (i - 1) * CELL, oz + (j - 1) * CELL);
+    const n = SEG + 1, w = n + 2, v = w + 2, B = new Float64Array(v * v), H = new Float32Array(w * w), E = new Float32Array(n * n), ox = ci * CH, oz = cj * CH;
+    for (let j = 0; j < v; j++) for (let i = 0; i < v; i++) B[j * v + i] = baseHeight(ox + (i - 2) * CELL, oz + (j - 2) * CELL);
+    for (let j = 0; j < w; j++) for (let i = 0; i < w; i++) {
+      const k = (j + 1) * v + i + 1;
+      H[j * w + i] = erode(ox + (i - 1) * CELL, oz + (j - 1) * CELL, B[k], (B[k + 1] - B[k - 1]) / (2 * CELL), (B[k + v] - B[k - v]) / (2 * CELL));
+      if (i && j && i <= n && j <= n) E[(j - 1) * n + i - 1] = eroded;
+    }
     const pos = new Float32Array(n * n * 3), nor = new Float32Array(n * n * 3);
     for (let j = 0, q = 0; j < n; j++) for (let i = 0; i < n; i++, q += 3) {
       const k = (j + 1) * w + i + 1, dx = H[k - 1] - H[k + 1], dz = H[k - w] - H[k + w], dy = 2 * CELL, l = Math.hypot(dx, dy, dz);
@@ -345,7 +394,7 @@ class World {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); geo.setIndex(this.index);
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); geo.setAttribute('ero', new THREE.BufferAttribute(E, 1)); geo.setIndex(this.index);
     const obj = new THREE.Group(), mesh = new THREE.Mesh(geo, M.rock);
     mesh.userData.own = true; obj.add(mesh); obj.position.set(ox, 0, oz);
     // Bäume
@@ -363,7 +412,7 @@ class World {
       near = new THREE.InstancedMesh(this.treeGeo, M.tree, mats.length);
       mats.forEach((a, i) => near.setMatrixAt(i, a)); obj.add(near);
     }
-    return { obj, i: ci, j: cj, boxes: [], near };
+    return { obj, i: ci, j: cj, boxes: [], near, H };
   }
   tri(a, b, c, d, u, v) { return u + v <= 1 ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1 - u) + (b - d) * (1 - v); }
 
@@ -451,7 +500,8 @@ class World {
   /* Bodenhöhe exakt so, wie sie gezeichnet wird */
   ground(x, z) {
     if (this.city) return cityHeight(x, z);
-    const gx = x / CELL, gz = z / CELL, i = Math.floor(gx), j = Math.floor(gz), H = (a, b) => mountainHeight(a * CELL, b * CELL);
+    const gx = x / CELL, gz = z / CELL, i = Math.floor(gx), j = Math.floor(gz), c = this.chunks.get(Math.floor(i / SEG) + ',' + Math.floor(j / SEG));
+    const H = c ? (a, b) => c.H[(b - c.j * SEG + 1) * (SEG + 3) + a - c.i * SEG + 1] : (a, b) => mountainHeight(a * CELL, b * CELL);
     return this.tri(H(i, j), H(i + 1, j), H(i, j + 1), H(i + 1, j + 1), gx - i, gz - j);
   }
   /* Steckt ein Punkt in Gebäude oder Brücke? pad = Sicherheitsabstand */
