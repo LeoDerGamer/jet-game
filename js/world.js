@@ -104,23 +104,78 @@ function mountainHeight(x, z) {
 }
 const cityHeight = (x, z) => Math.abs(x - riverX(z)) < RIVER ? -6 : STREET_Y;
 
+/* ---------- Atmosphärische Streuung ----------
+   Einfachstreuung nach Rayleigh (Luft, blau) und Mie (Dunst, hell um die Sonne) plus Ozon.
+   Die Sonne steht pro Karte fest, darum wird der Himmel einmal berechnet und als Tabelle gespeichert:
+   waagrecht = Winkel zur Sonne, senkrecht = Höhe über dem Horizont. */
+const Sky = {
+  W: 72, H: 56, cache: {},
+  RE: 6360e3, RA: 6420e3, HR: 8000, HM: 1200, BR: [5.8e-6, 13.5e-6, 33.1e-6], BO: [.65e-6, 1.88e-6, .085e-6],
+  exit(y, mu) { const r = this.RE + y, b = r * mu; return -b + Math.sqrt(Math.max(0, b * b - r * r + this.RA * this.RA)); },
+  /* Luftmenge entlang eines Strahls: [Rayleigh, Mie, Ozon] */
+  depth(y, mu, n) {
+    const L = this.exit(y, mu), ds = L / n, r = this.RE + y; let a = 0, b = 0, c = 0;
+    for (let i = 0; i < n; i++) {
+      const t = (i + .5) * ds, h = Math.max(0, Math.sqrt(r * r + t * t + 2 * r * t * mu) - this.RE);
+      a += Math.exp(-h / this.HR) * ds; b += Math.exp(-h / this.HM) * ds; c += Math.max(0, 1 - Math.abs(h - 25e3) / 15e3) * ds;
+    }
+    return [a, b, c];
+  },
+  through(d, mie) { return this.BR.map((b, i) => Math.exp(-(b * d[0] + mie * 1.1 * d[1] + this.BO[i] * d[2]))); },
+  /* Himmelslicht in Richtung (Höhe dy, Winkel az zur Sonne), fertig für den Bildschirm belichtet */
+  radiance(dy, az, sy, m) {
+    const dh = Math.sqrt(1 - dy * dy), sh = Math.sqrt(1 - sy * sy), c = dy * sy + dh * sh * Math.cos(az), N = 22, y0 = 200, r = this.RE + y0, L = this.exit(y0, dy), g = .78;
+    const pr = 3 / (16 * Math.PI) * (1 + c * c), pm = 3 / (8 * Math.PI) * (1 - g * g) * (1 + c * c) / ((2 + g * g) * (1 + g * g - 2 * g * c) ** 1.5);
+    const sum = [0, 0, 0], od = [0, 0, 0];
+    for (let i = 0; i < N; i++) {
+      const t0 = L * (i / N) ** 2, t1 = L * ((i + 1) / N) ** 2, ds = t1 - t0, t = (t0 + t1) / 2, q = Math.sqrt(r * r + t * t + 2 * r * t * dy), h = Math.max(0, q - this.RE);
+      const a = Math.exp(-h / this.HR) * ds, b = Math.exp(-h / this.HM) * ds, o = Math.max(0, 1 - Math.abs(h - 25e3) / 15e3) * ds;
+      const ls = this.depth(h, (r * sy + t * c) / q, 7), T = this.through([od[0] + a / 2 + ls[0], od[1] + b / 2 + ls[1], od[2] + o / 2 + ls[2]], m.mie);
+      const V = this.through([od[0] + a / 2, od[1] + b / 2, od[2]], m.mie);
+      for (let k = 0; k < 3; k++) sum[k] += T[k] * (this.BR[k] * a * pr + m.mie * b * pm) + V[k] * m.multi[k] * (this.BR[k] * a + m.mie * b);   // zweiter Teil: Mehrfachstreuung, angenähert
+      od[0] += a; od[1] += b; od[2] += o;
+    }
+    const e = sum.map(v => v * m.sunPower), mx = Math.max(...e), k = (1 - Math.exp(-mx)) / mx;
+    const out = e.map(v => lerp(1 - Math.exp(-v), v * k, .8) ** (1 / 2.2)),   // hell belichten, ohne dass der Farbton kippt
+       lum = out[0] * .3 + out[1] * .59 + out[2] * .11;
+    return out.map(v => clamp(lum + (v - lum) * m.sat, 0, 1));   // etwas kräftigere Farben
+  },
+  build(id, m) {
+    if (this.cache[id]) return this.cache[id];
+    const { W, H } = this, d = new Uint16Array(W * H * 4), l = Math.hypot(...m.sun), sy = m.sun[1] / l, hf = THREE.DataUtils.toHalfFloat;
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+      const c = this.radiance((j / (H - 1)) ** 2 * .9999, (i / (W - 1)) ** 2 * Math.PI, sy, m.air), q = (j * W + i) * 4;
+      d[q] = hf(c[0]); d[q + 1] = hf(c[1]); d[q + 2] = hf(c[2]); d[q + 3] = hf(1);
+    }
+    const tex = new THREE.DataTexture(d, W, H, THREE.RGBAFormat, THREE.HalfFloatType);
+    tex.minFilter = tex.magFilter = THREE.LinearFilter; tex.needsUpdate = true;
+    const t = this.through(this.depth(200, sy, 40), m.air.mie), mx = Math.max(...t);
+    return this.cache[id] = { tex, hor: this.radiance(.02, 1.4, sy, m.air), zen: this.radiance(.9, 1.5, sy, m.air), sun: t.map(v => v / mx) };
+  },
+};
+
 /* ---------- Gemeinsame Shader-Bausteine ---------- */
 const U = {
   uWake: { value: new THREE.Vector4(0, 0, 0, 0) },      // Jet: x, z, Richtung, Stärke der Spur im Wasser
+  uSky: { value: null },                                // Tabelle der atmosphärischen Streuung
   uTime: { value: 0 }, uFog: { value: .00049 },
   uSun: { value: new THREE.Vector3(0, 1, 0) }, uHor: { value: new THREE.Vector3() },
   uZen: { value: new THREE.Vector3() }, uGlow: { value: new THREE.Vector3() },
 };
 const GLSL = `
-uniform float uTime,uFog; uniform vec3 uSun,uHor,uZen,uGlow;
+uniform float uTime,uFog; uniform sampler2D uSky; uniform vec3 uSun,uHor,uZen,uGlow;
 float h21(vec2 p){p=mod(p,vec2(4096.));vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
 float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
  return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y);}
-vec3 skyCol(vec3 d){float y=max(d.y,0.),s=max(dot(d,uSun),0.);
- vec3 c=mix(uHor,uZen,pow(y,.6));
- return c+uGlow*(pow(s,5.)*.4*(1.-y*.6)+pow(s,60.)*.35);}
+vec3 skyCol(vec3 d){float y=clamp(d.y,0.,1.),s=max(dot(d,uSun),0.);
+ float az=acos(clamp(dot(normalize(d.xz+vec2(1e-5,0.)),normalize(uSun.xz)),-1.,1.))/3.14159;
+ vec2 q=sqrt(vec2(az,y))*vec2(71./72.,55./56.)+vec2(.5/72.,.5/56.);
+ return texture2D(uSky,q).rgb+uGlow*(pow(s,90.)*.25+pow(s,14.)*.1);}
+/* Luftperspektive: Blau streut am stärksten, also wird Ferne zuerst bläulich und dann hell. Oben ist die Luft dünner. */
 vec3 haze(vec3 c,vec3 w){vec3 d=w-cameraPosition;float l=length(d);d/=l;d.y=max(d.y,0.);
- float f=1.-exp(-pow(l*uFog,2.));return mix(c,skyCol(normalize(d)),f);}
+ float x=l*uFog,air=.5*(exp(-max(w.y,0.)/1400.)+exp(-max(cameraPosition.y,0.)/1400.));
+ vec3 T=exp(-(pow(x,1.7)*mix(.55,1.,air)*vec3(.72,1.,1.5)+smoothstep(1.35,1.85,x)*3.5));
+ return mix(skyCol(normalize(d)),c,T);}
 float vn3(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);vec2 a=i.xz+i.y*37.,b=a+37.;
  float u=mix(mix(h21(a),h21(a+vec2(1,0)),f.x),mix(h21(a+vec2(0,1)),h21(a+vec2(1,1)),f.x),f.z);
  float v=mix(mix(h21(b),h21(b+vec2(1,0)),f.x),mix(h21(b+vec2(0,1)),h21(b+vec2(1,1)),f.x),f.z);return mix(u,v,f.y);}
@@ -345,12 +400,14 @@ M.sky = rawShader(`varying vec3 vD;void main(){vD=position;vec4 p=projectionMatr
 const MAPS = {
   gebirge: {
     name: 'Gebirge', height: mountainHeight, night: 0,
-    sun: [-.55, .36, -.75], hor: [.80, .87, .90], zen: [.10, .36, .68], glow: [1, .74, .42],
+    sun: [-.55, .36, -.75], glow: [1, .82, .55],
+    air: { mie: 5e-6, multi: [.004, .009, .018], sunPower: 19, sat: 1.2 },
     light: [0xffe2b8, 3.7], hemi: [0xa9d0ff, 0x57503c, 1.75],
   },
   stadt: {
     name: 'Großstadt', height: cityHeight, night: 1,
-    sun: [.42, .075, -.9], hor: [.74, .43, .34], zen: [.02, .15, .30], glow: [1, .42, .12],
+    sun: [.42, .028, -.9], glow: [1, .5, .18],
+    air: { mie: 9e-6, multi: [.0025, .003, .008], sunPower: 17, sat: 1.15 },
     light: [0xff9a5c, 2.1], hemi: [0x5f8fb5, 0x4a2f22, 1.5],
   },
 };
@@ -401,10 +458,11 @@ class World {
     for (const b of this.bridges.values()) this.drop(b);
     this.chunks.clear(); this.bridges.clear();
     const m = this.map = MAPS[id]; this.id = id; this.city = id === 'stadt';
-    U.uSun.value.set(...m.sun).normalize(); U.uHor.value.set(...m.hor); U.uZen.value.set(...m.zen); U.uGlow.value.set(...m.glow);
+    U.uSun.value.set(...m.sun).normalize(); const air = Sky.build(id, m); U.uSky.value = air.tex; U.uHor.value.set(...air.hor); U.uZen.value.set(...air.zen); U.uGlow.value.set(...m.glow);
     M.sky.uniforms.uNight.value = m.night;
     this.sun.position.copy(U.uSun.value); if (this.city) this.sun.position.y += .3;
-    this.sun.color.set(m.light[0]); this.sun.intensity = m.light[1];
+    this.sun.color.setRGB(...air.sun).lerp(new THREE.Color(m.light[0]), .5);   // Sonnenlicht, gefiltert durch die Luft
+    this.sun.intensity = m.light[1];
     this.hemi.color.set(m.hemi[0]); this.hemi.groundColor.set(m.hemi[1]); this.hemi.intensity = m.hemi[2];
     this.water.material = this.city ? M.waterCity : M.water; this.street.visible = this.city;
   }
