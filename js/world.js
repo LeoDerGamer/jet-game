@@ -3,8 +3,8 @@
 'use strict';
 
 const CH = 800;          // Kantenlänge einer Kachel in Metern
-const SEG = 40;          // Gitterpunkte pro Kachel
-const CELL = CH / SEG;
+let SEG = 40;          // Gitterpunkte pro Kachel
+let CELL = CH / SEG;
 const RIVER = 80;        // halbe Flussbreite in der Stadt
 const STREET_Y = 8;      // Höhe der Straßen über dem Wasser
 const BLOCK = 200;       // Rastermaß der Häuserblocks
@@ -84,16 +84,17 @@ function erosion(x, z, dx, dz) {
 }
 /* Gräbt Rinnen in den Hang: h = Grundhöhe, sx/sz = Gefälle. Jede Stufe folgt dem Gefälle der vorigen,
    dadurch verzweigen sich die Rinnen. Talboden und Flussufer bleiben frei. */
+let EROSION_OCT = 2;                         // Verzweigungsstufen, je nach Grafikstufe
 let eroded = 0;                              // -1 = Rinne, 1 = Grat, für die Färbung
 function erode(x, z, h, sx, sz) {
   const s0 = Math.hypot(sx, sz), rock = ss(14, 110, h) * ss(.12, .8, s0);
   const mask = Math.max(rock, .3 * ss(6, 26, h) * ss(.02, .2, s0)); eroded = 0;   // Wiesen und Ufer: flachere Rinnen
   if (mask <= 0) return h;
   let amp = 34 * mask, f = 1 / 210, out = h;
-  for (let o = 0; o < 2; o++) {
+  for (let o = 0; o < EROSION_OCT; o++) {
     const l = Math.hypot(sx, sz) + 1e-6, k = 1.15;
     erosion(x * f + o * 31.7, z * f - o * 17.3, -sz / l * k, sx / l * k);
-    out += (ERO[0] - .25) * amp; eroded += ERO[0] * mask * (o ? .4 : .6);
+    out += (ERO[0] - .25) * amp; eroded += ERO[0] * mask * (o ? .8 / 2 ** o : .6);
     sx += ERO[1] * amp * f; sz += ERO[2] * amp * f; amp *= .5; f *= 2.1;
   }
   return out;
@@ -109,7 +110,7 @@ const cityHeight = (x, z) => Math.abs(x - riverX(z)) < RIVER ? -6 : STREET_Y;
    Die Sonne steht pro Karte fest, darum wird der Himmel einmal berechnet und als Tabelle gespeichert:
    waagrecht = Winkel zur Sonne, senkrecht = Höhe über dem Horizont. */
 const Sky = {
-  W: 72, H: 56, cache: {},
+  W: 72, H: 56, N: 22, cache: {},
   RE: 6360e3, RA: 6420e3, HR: 8000, HM: 1200, BR: [5.8e-6, 13.5e-6, 33.1e-6], BO: [.65e-6, 1.88e-6, .085e-6],
   exit(y, mu) { const r = this.RE + y, b = r * mu; return -b + Math.sqrt(Math.max(0, b * b - r * r + this.RA * this.RA)); },
   /* Luftmenge entlang eines Strahls: [Rayleigh, Mie, Ozon] */
@@ -124,7 +125,7 @@ const Sky = {
   through(d, mie) { return this.BR.map((b, i) => Math.exp(-(b * d[0] + mie * 1.1 * d[1] + this.BO[i] * d[2]))); },
   /* Himmelslicht in Richtung (Höhe dy, Winkel az zur Sonne), fertig für den Bildschirm belichtet */
   radiance(dy, az, sy, m) {
-    const dh = Math.sqrt(1 - dy * dy), sh = Math.sqrt(1 - sy * sy), c = dy * sy + dh * sh * Math.cos(az), N = 22, y0 = 200, r = this.RE + y0, L = this.exit(y0, dy), g = .78;
+    const dh = Math.sqrt(1 - dy * dy), sh = Math.sqrt(1 - sy * sy), c = dy * sy + dh * sh * Math.cos(az), N = this.N, y0 = 200, r = this.RE + y0, L = this.exit(y0, dy), g = .78;
     const pr = 3 / (16 * Math.PI) * (1 + c * c), pm = 3 / (8 * Math.PI) * (1 - g * g) * (1 + c * c) / ((2 + g * g) * (1 + g * g - 2 * g * c) ** 1.5);
     const sum = [0, 0, 0], od = [0, 0, 0];
     for (let i = 0; i < N; i++) {
@@ -141,7 +142,7 @@ const Sky = {
     return out.map(v => clamp(lum + (v - lum) * m.sat, 0, 1));   // etwas kräftigere Farben
   },
   build(id, m) {
-    if (this.cache[id]) return this.cache[id];
+    id += this.W; if (this.cache[id]) return this.cache[id];
     const { W, H } = this, d = new Uint16Array(W * H * 4), l = Math.hypot(...m.sun), sy = m.sun[1] / l, hf = THREE.DataUtils.toHalfFloat;
     for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
       const c = this.radiance((j / (H - 1)) ** 2 * .9999, (i / (W - 1)) ** 2 * Math.PI, sy, m.air), q = (j * W + i) * 4;
@@ -173,7 +174,7 @@ float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
  return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y);}
 vec3 skyCol(vec3 d){float y=clamp(d.y,0.,1.),s=max(dot(d,uSun),0.);
  float az=acos(clamp(dot(normalize(d.xz+vec2(1e-5,0.)),normalize(uSun.xz)),-1.,1.))/3.14159;
- vec2 q=sqrt(vec2(az,y))*vec2(71./72.,55./56.)+vec2(.5/72.,.5/56.);
+ vec2 q=sqrt(vec2(az,y))*(1.-1./vec2(textureSize(uSky,0)))+.5/vec2(textureSize(uSky,0));
  return texture2D(uSky,q).rgb+uGlow*(pow(s,90.)*.25+pow(s,14.)*.1);}
 /* Wolkendichte an einem Punkt: große Felder, Blasenform, unten flach und oben rund, Ränder ausgefranst */
 float cloudD(vec3 p,float detail){
@@ -184,6 +185,9 @@ float cloudD(vec3 p,float detail){
  float d=texture(uNoise,p*vec3(1.,1.5,1.)/1250.).r*g-(1.-cov);
  if(d<=0.)return 0.;
  if(detail>0.)d-=(1.-texture(uNoise,(p+uTime*vec3(3.,-4.,0.))/310.).g)*.3*detail*(1.-smoothstep(.0,.45,d));
+ #if CLOUD_FINE
+ if(detail>0.)d-=(1.-texture(uNoise,(p+uTime*vec3(5.,-6.,2.))/104.).g)*.13*(1.-smoothstep(0.,.35,d));
+ #endif
  return clamp(d*3.2,0.,1.);}
 /* Wolkenschatten auf dem Boden */
 float cloudShade(vec3 w){if(uCloud.w<.01)return 1.;float y=mix(uCloud.x,uCloud.y,.35);
@@ -203,12 +207,22 @@ vec3 erosion(vec2 x,vec2 dir){vec2 c=floor(x);vec3 a=vec3(0.);float t=0.;
  return a/t;}
 float grime(vec3 w,vec3 n){vec3 a=abs(n);float k=1.-smoothstep(500.,1500.,distance(w,cameraPosition));if(k<.01)return 0.;
  vec2 p=a.y>.5?w.xz*.09:vec2(a.x>.5?w.z:w.x,w.y*.22)*.17;
- return erosion(p,a.y>.5?vec2(.9,.8):vec2(1.35,.12)).x*k;}
+ #if ERO_N==0
+ return 0.;
+ #endif
+ vec2 q=a.y>.5?vec2(.9,.8):vec2(1.35,.12);float r=erosion(p,q).x;
+ #if ERO_N>1
+ r=r*.7+erosion(p*3.1+7.,q).x*.45;
+ #endif
+ #if ERO_N>2
+ r+=erosion(p*8.3+3.,q).x*.25*(1.-smoothstep(80.,260.,distance(w,cameraPosition)));
+ #endif
+ return r*k;}
 float riverX(float z){return 420.*sin(z/900.)+85.*sin(z/270.+1.);}
 `;
 /* Erweitert ein Three.js-Material um Weltkoordinaten, eigene Farben und unseren Dunst. */
 function patch(mat, key, o = {}) {
-  mat.customProgramCacheKey = () => key;
+  managed(mat); mat.customProgramCacheKey = () => key;
   mat.onBeforeCompile = s => {
     Object.assign(s.uniforms, U);
     s.vertexShader = s.vertexShader
@@ -238,7 +252,17 @@ const M = {
       float n=vn(vW.xz*.013),n2=vn(vW.xz*.07),n3=near>.01?mix(.5,vn3(vW*.42),near):.5;
       vec3 nn=normalize(vN);float up=nn.y,steep=smoothstep(.93,.72,up);
       float eroNear=(1.-smoothstep(900.,2200.,dist))*max(steep,.55*smoothstep(.9995,.985,up));vec3 er=vec3(0.);
-      if(eroNear>.01){vec2 dw=nn.xz/max(length(nn.xz),.001);er=erosion(vW.xz/44.,vec2(-dw.y,dw.x)*1.2)*eroNear;}
+      if(eroNear>.01){vec2 dw=nn.xz/max(length(nn.xz),.001);
+        #if ERO_N>0
+        er=erosion(vW.xz/44.,vec2(-dw.y,dw.x)*1.2);
+        #endif
+        #if ERO_N>1
+        dw=normalize(dw-er.yz*.045);vec3 e2=erosion(vW.xz/17.,vec2(-dw.y,dw.x)*1.2)*(1.-smoothstep(500.,1100.,dist));er+=e2*vec3(.5,.55,.55);   // feinere Seitenrinnen
+        #endif
+        #if ERO_N>2
+        dw=normalize(dw-e2.yz*.045);er+=erosion(vW.xz/6.3,vec2(-dw.y,dw.x)*1.2)*vec3(.35,.4,.4)*(1.-smoothstep(160.,420.,dist));
+        #endif
+        er*=eroNear;}
       float gully=clamp(vE*.75+er.x*.4,-1.,1.);
       float band=vn(vec2(vW.y*.085+n*3.,n2*1.5));
       vec3 rock=mix(vec3(.13,.115,.115),vec3(.36,.31,.27),band*.7+n3*.3);
@@ -335,7 +359,7 @@ const M = {
       totalEmissiveRadiance+=vec3(1.,.62,.28)*bl*1.6+vec3(.1,.45,.6)*smoothstep(60.,150.,vW.y)*.35*(1.+gr*.4);`,
   }),
 };
-const rawShader = (vert, frag, o = {}) => new THREE.ShaderMaterial(Object.assign({ side: THREE.DoubleSide, uniforms: U, vertexShader: vert, fragmentShader: GLSL + frag }, o));
+const rawShader = (vert, frag, o = {}) => managed(new THREE.ShaderMaterial(Object.assign({ side: THREE.DoubleSide, uniforms: U, vertexShader: vert, fragmentShader: GLSL + frag }, o)));
 const VW = 'varying vec3 vW;void main(){vec4 w=modelMatrix*vec4(position,1.);vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}';
 
 /* Wellen-Shader (Gerstner-Wellen): Der Vertex-Teil hebt und schiebt die Wasserfläche,
@@ -344,12 +368,21 @@ const WAVES = `
 vec4 wv(vec2 p,vec2 d,float len,float amp,inout vec2 gr,inout float cr){
   float k=6.2832/len,f=dot(d,p)*k-uT*sqrt(9.81*k),c=cos(f),s=sin(f);
   gr+=d*k*amp*c;cr+=s*amp;return vec4(d.x*c*amp*.8,s*amp,d.y*c*amp*.8,0.);}
-vec3 waves(vec2 p,out vec2 gr,out float cr){gr=vec2(0.);cr=0.;
-  return (wv(p,vec2(.35,.937),47.,.62,gr,cr)+wv(p,vec2(-.62,.785),29.,.36,gr,cr)
-    +wv(p,vec2(.88,.475),17.,.2,gr,cr)+wv(p,vec2(-.2,-.98),9.5,.1,gr,cr)).xyz;}`.replace(/uT\b/g, 'uTime');
+vec3 waves(vec2 p,float near,out vec2 gr,out float cr){gr=vec2(0.);cr=0.;   // near: kleine Wellen nur in der Nähe
+  vec4 o=wv(p,vec2(.35,.937),47.,.62,gr,cr)+wv(p,vec2(-.62,.785),29.,.36,gr,cr);
+  #if WAVE_N>2
+  o+=wv(p,vec2(.88,.475),17.,.2,gr,cr)+wv(p,vec2(-.2,-.98),9.5,.1,gr,cr);
+  #endif
+  #if WAVE_N>4
+  if(near>.01)o+=wv(p,vec2(.71,.704),5.6,.055*near,gr,cr)+wv(p,vec2(-.83,.558),3.4,.03*near,gr,cr);
+  #endif
+  #if WAVE_N>6
+  o+=wv(p,vec2(-.31,.951),83.,.26,gr,cr);if(near>.01)o+=wv(p,vec2(.29,-.957),2.1,.016*near,gr,cr);
+  #endif
+  return o.xyz;}`.replace(/uT\b/g, 'uTime');
 const WATER_V = 'uniform float uTime;varying vec3 vW;varying vec2 vP;' + WAVES + `void main(){
   vec4 w=modelMatrix*vec4(position,1.);vP=w.xz;vec2 g;float c;
-  w.xyz+=waves(vP,g,c)*(1.-smoothstep(250.,900.,distance(w.xyz,cameraPosition)));
+  w.xyz+=waves(vP,1.-smoothstep(20.,120.,distance(w.xyz,cameraPosition)),g,c)*(1.-smoothstep(250.,900.,distance(w.xyz,cameraPosition)));
   vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}`;
 const WATER_F = 'varying vec3 vW;varying vec2 vP;uniform vec4 uWake;' + WAVES + `
 /* Kielspur hinter dem Jet: xy = Neigung, z = Schaum */
@@ -364,7 +397,7 @@ M.water = rawShader(WATER_V, WATER_F + `void main(){
   float k=1./(1.+l*.0035);vec2 p=vW.xz;
   float a=vn(p*.09+vec2(uTime*.7,uTime*.4)),b=vn(p*.23-vec2(uTime*.9,uTime*.2)),c=vn(p*.6+uTime);
   vec3 n=normalize(vec3((a-.5)*.42+(b-.5)*.3+(c-.5)*.14*k,1.,(b-.5)*.42+(a-.5)*.22+(c-.5)*.14*k));
-  vec2 wg;float cr;waves(vP,wg,cr);float wf=1.-smoothstep(500.,2400.,l);vec3 wk=wake(vP);
+  vec2 wg;float cr;waves(vP,1.-smoothstep(50.,320.,l),wg,cr);float wf=1.-smoothstep(500.,2400.,l);vec3 wk=wake(vP);
   n=normalize(n-vec3(wg.x,0.,wg.y)*wf*.85-vec3(wk.x,0.,wk.y));
   float fk=1.-smoothstep(250.,1100.,l);
   if(fk>.01){float sl=(riverX(p.y+4.)-riverX(p.y-4.))/8.;vec2 ac=normalize(vec2(1.,-sl));vec3 er=erosion(vec2(p.x-riverX(p.y),p.y*.35+uTime*5.)/13.,vec2(1.2,0.));
@@ -383,7 +416,7 @@ M.waterCity = rawShader(WATER_V, WATER_F + `void main(){
   vec3 v=vW-cameraPosition;float l=length(v);v/=l;vec2 p=vW.xz;
   float a=vn(p*.1+vec2(uTime*.6,uTime*.3)),b=vn(p*.27-uTime*.7);
   vec3 n=normalize(vec3((a-.5)*.3+(b-.5)*.2,1.,(b-.5)*.3+(a-.5)*.2));
-  vec2 wg;float cr;waves(vP,wg,cr);float wf=1.-smoothstep(500.,2400.,l);vec3 wk=wake(vP);
+  vec2 wg;float cr;waves(vP,1.-smoothstep(50.,320.,l),wg,cr);float wf=1.-smoothstep(500.,2400.,l);vec3 wk=wake(vP);
   n=normalize(n-vec3(wg.x,0.,wg.y)*wf*.85-vec3(wk.x,0.,wk.y));
   float fk=1.-smoothstep(250.,1100.,l);
   if(fk>.01){float sl=(riverX(p.y+4.)-riverX(p.y-4.))/8.;vec2 ac=normalize(vec2(1.,-sl));vec3 er=erosion(vec2(p.x-riverX(p.y),p.y*.35+uTime*5.)/13.,vec2(1.2,0.));
@@ -435,25 +468,15 @@ const MAPS = {
 class World {
   constructor(scene) {
     this.scene = scene; this.group = new THREE.Group(); scene.add(this.group);
-    this.chunks = new Map(); this.bridges = new Map(); this.radius = 5;
+    this.chunks = new Map(); this.bridges = new Map();
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(10, 32, 24), M.sky);
     this.sky.frustumCulled = false; this.sky.renderOrder = -1; scene.add(this.sky);
     this.hemi = new THREE.HemisphereLight(); this.sun = new THREE.DirectionalLight();
-    scene.add(this.hemi, this.sun);
+    scene.add(this.hemi, this.sun, this.sun.target); this.sunDir = new THREE.Vector3(0, 1, 0);
+    const sc = this.sun.shadow.camera; sc.left = sc.bottom = -430; sc.right = sc.top = 430; sc.near = 10; sc.far = 2600; this.sun.shadow.bias = -.0006; this.sun.shadow.normalBias = 1.2;
     const flat = new THREE.PlaneGeometry(14000, 14000).rotateX(-Math.PI / 2);
-    // Wasserfläche: Ringe um die Kamera, nah fein genug für Wellen, fern grob
-    const wp = [], wi = [], rn = 84, sn = 112;
-    for (let a = 0; a <= rn; a++) for (let b = 0; b < sn; b++) { const r = a ? 3 * 1.0995 ** a : 0, w = b / sn * Math.PI * 2; wp.push(Math.cos(w) * r, 0, Math.sin(w) * r); }
-    for (let a = 0; a < rn; a++) for (let b = 0; b < sn; b++) { const p = a * sn + b, q = a * sn + (b + 1) % sn; wi.push(p, q, p + sn, q, q + sn, p + sn); }
-    const wg = new THREE.BufferGeometry(); wg.setAttribute('position', new THREE.Float32BufferAttribute(wp, 3)); wg.setIndex(wi);
-    this.water = new THREE.Mesh(wg, M.water); this.water.frustumCulled = false; this.street = new THREE.Mesh(flat, M.street);
+    this.water = new THREE.Mesh(new THREE.BufferGeometry(), M.water); this.water.frustumCulled = false; this.street = new THREE.Mesh(flat, M.street); this.street.receiveShadow = true;
     this.street.position.y = STREET_Y; scene.add(this.water, this.street);
-    const idx = [];
-    for (let j = 0; j < SEG; j++) for (let i = 0; i < SEG; i++) {
-      const a = j * (SEG + 1) + i, b = a + 1, c = a + SEG + 1, d = c + 1;
-      idx.push(a, c, b, b, c, d);
-    }
-    this.index = new THREE.BufferAttribute(new Uint16Array(idx), 1);
     this.box = new THREE.BoxGeometry(1, 1, 1);
     this.spire = new THREE.ConeGeometry(.5, 1, 4, 1).rotateY(Math.PI / 4);
     // Tanne aus zwei Kegeln
@@ -472,6 +495,23 @@ class World {
     this.beaconMat = new THREE.PointsMaterial({ map: this.glowTex, color: 0xff2a14, size: 26, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
   }
 
+  /* Übernimmt eine Grafikstufe. Danach muss setMap() die Kacheln neu bauen. */
+  configure(q) {
+    this.sun.castShadow = q.shadow > 0; if (q.shadow && this.sun.shadow.mapSize.x !== q.shadow) { this.sun.shadow.mapSize.set(q.shadow, q.shadow); if (this.sun.shadow.map) { this.sun.shadow.map.dispose(); this.sun.shadow.map = null; } }
+    this.q = q; this.radius = q.radius; U.uFog.value = q.fog; SEG = q.seg; CELL = CH / SEG; EROSION_OCT = q.erosion; [Sky.W, Sky.H, Sky.N] = q.sky;
+    const idx = [];
+    for (let j = 0; j < SEG; j++) for (let i = 0; i < SEG; i++) {
+      const a = j * (SEG + 1) + i, b = a + 1, c = a + SEG + 1, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+    this.index = new THREE.BufferAttribute(new Uint16Array(idx), 1);
+    // Wasserfläche: Ringe um die Kamera, nah fein genug für Wellen, fern grob
+    const wp = [], wi = [], [rn, sn] = q.water, grow = 2870 ** (1 / rn);
+    for (let a = 0; a <= rn; a++) for (let b = 0; b < sn; b++) { const r = a ? 3 * grow ** a : 0, w = b / sn * Math.PI * 2; wp.push(Math.cos(w) * r, 0, Math.sin(w) * r); }
+    for (let a = 0; a < rn; a++) for (let b = 0; b < sn; b++) { const p = a * sn + b, q = a * sn + (b + 1) % sn; wi.push(p, q, p + sn, q, q + sn, p + sn); }
+    const wg = new THREE.BufferGeometry(); wg.setAttribute('position', new THREE.Float32BufferAttribute(wp, 3)); wg.setIndex(wi);
+    this.water.geometry.dispose(); this.water.geometry = wg;
+  }
   setMap(id) {
     for (const c of this.chunks.values()) this.drop(c);
     for (const b of this.bridges.values()) this.drop(b);
@@ -480,11 +520,16 @@ class World {
     U.uSun.value.set(...m.sun).normalize(); const air = Sky.build(id, m); U.uSky.value = air.tex; U.uHor.value.set(...air.hor); U.uZen.value.set(...air.zen); U.uGlow.value.set(...m.glow);
     U.uCloud.value.set(...m.cloud); U.uCSun.value.set(...m.cloudSun); U.uCAmb.value.set(...m.cloudAmb); U.uCLow.value.set(...m.cloudLow);
     M.sky.uniforms.uNight.value = m.night;
-    this.sun.position.copy(U.uSun.value); if (this.city) this.sun.position.y += .3;
+    this.sunDir.copy(U.uSun.value); if (this.city) this.sunDir.y += .3; this.sunDir.normalize(); this.sun.position.copy(this.sunDir); this.sun.target.position.set(0, 0, 0);
     this.sun.color.setRGB(...air.sun).lerp(new THREE.Color(m.light[0]), .5);   // Sonnenlicht, gefiltert durch die Luft
     this.sun.intensity = m.light[1];
-    this.hemi.color.set(m.hemi[0]); this.hemi.groundColor.set(m.hemi[1]); this.hemi.intensity = m.hemi[2];
+    this.hemi.color.set(m.hemi[0]); this.hemi.groundColor.set(m.hemi[1]); this.hemi.intensity = m.hemi[2] * (this.q.shadow ? 1.45 : 1);   // Schatten schlucken Licht, der Himmel gleicht aus
     this.water.material = this.city ? M.waterCity : M.water; this.street.visible = this.city;
+  }
+  /* Schattenbereich folgt dem Jet, in festen Schritten, damit die Kanten nicht flimmern */
+  aimSun(p, f) {
+    if (!this.sun.castShadow) return; const st = 860 / this.q.shadow * 8, t = this.sun.target.position;
+    t.set(Math.round((p.x + f.x * 300) / st) * st, Math.round(p.y / st) * st, Math.round((p.z + f.z * 300) / st) * st); this.sun.position.copy(t).addScaledVector(this.sunDir, 1300); this.sun.target.updateMatrixWorld();
   }
   drop(c) {
     this.group.remove(c.obj);
@@ -492,7 +537,7 @@ class World {
   }
 
   /* Lädt fehlende Kacheln, nächste zuerst. budget = wie viele pro Aufruf. */
-  update(x, z, budget = 2) {
+  update(x, z, budget = this.q.budget) {
     const cx = Math.floor(x / CH), cz = Math.floor(z / CH), R = this.radius, miss = [];
     for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) {
       if (i * i + j * j > (R + .5) ** 2) continue;
@@ -506,7 +551,7 @@ class World {
     }
     for (const [k, c] of this.chunks) {
       const d = Math.max(Math.abs(c.i - cx), Math.abs(c.j - cz));
-      if (d > R + 1) { this.drop(c); this.chunks.delete(k); } else if (c.near) c.near.visible = d <= 2;
+      if (d > R + 1) { this.drop(c); this.chunks.delete(k); } else if (c.near) c.near.visible = d <= this.q.treeDist;
     }
     const kb = Math.round((-z - RING_START) / RING_GAP / BRIDGE_EVERY - BRIDGE_AT / BRIDGE_EVERY);
     for (let k = kb - 2; k <= kb + 2; k++) if (!this.bridges.has(k)) {
@@ -537,7 +582,7 @@ class World {
     mesh.userData.own = true; obj.add(mesh); obj.position.set(ox, 0, oz);
     // Bäume
     const r = seeded(ci * 7919 + cj * 104729), mats = [], m = new THREE.Matrix4();
-    for (let t = 0; t < 900; t++) {
+    for (let t = 0; t < this.q.trees; t++) {
       const x = r() * CH, z = r() * CH, s = 13 + r() * 12;
       const i = Math.min(SEG - 1, x / CELL | 0), j = Math.min(SEG - 1, z / CELL | 0), q = (j * n + i) * 3;
       if (nor[q + 1] < .78 || noise((ox + x) / 170, (oz + z) / 170) < -.12) continue;

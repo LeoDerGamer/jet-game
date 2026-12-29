@@ -27,6 +27,7 @@ Auf dem Handy: links auf dem Bildschirm steuern, rechts die Tasten. Gamepads fun
 
 ## Aufbau
 
+- `js/gfx.js`: Grafikstufen Niedrig, Mittel, Hoch, Ultra
 - `js/world.js`: Gelände, atmosphärische Streuung (`Sky`), Wellen-Shader (`WAVES`), Erosionsrauschen (`erode`, `erosion`, `grime`), Stadt, Brücken, Himmel, Shader
 - `js/clouds.js`: volumetrische Wolken (Raymarching)
 - `js/post.js`: Bewegungsunschärfe und Farbkorrektur

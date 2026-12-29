@@ -34,25 +34,25 @@ function cloudNoise(N = 48) {
   t.format = THREE.RGFormat; t.type = THREE.UnsignedByteType; t.minFilter = t.magFilter = THREE.LinearFilter;
   t.wrapS = t.wrapT = t.wrapR = THREE.RepeatWrapping; t.unpackAlignment = 1; t.needsUpdate = true; return t;
 }
-U.uNoise.value = cloudNoise();
+const NOISE = {};                            // je Größe nur einmal berechnen
 
 const JET_LAYER = 2;                         // eigener Jet: Maske für die Bewegungsunschärfe
 const CLOUD_LAYER = 1;                       // Kamera-Ebene mit allem, was Wolken verdecken kann
 class Clouds {
   constructor(scene) {
-    this.quality = 2; this.jetMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthWrite: false, side: THREE.DoubleSide }); this.depthMat = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
+    this.res = .42; this.jetMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthWrite: false, side: THREE.DoubleSide }); this.depthMat = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
     this.rt = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false });
     this.depth = new THREE.WebGLRenderTarget(4, 4); this.depth.depthTexture = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType);
     this.u = Object.assign({ uDepth: { value: this.depth.depthTexture }, uInv: { value: new THREE.Matrix4() }, uCamM: { value: new THREE.Matrix4() }, uCam: { value: new THREE.Vector3() }, uNF: { value: new THREE.Vector2() }, uDetail: { value: 1 } }, U);
     const quad = new THREE.PlaneGeometry(2, 2), full = 'varying vec2 vU;void main(){vU=uv;gl_Position=vec4(position.xy,Z,1.);}';
     this.pass = new THREE.Scene(); this.cam = new THREE.Camera();
-    const m = new THREE.Mesh(quad, new THREE.ShaderMaterial({
+    const m = new THREE.Mesh(quad, managed(new THREE.ShaderMaterial({
       uniforms: this.u, depthTest: false, depthWrite: false, vertexShader: full.replace('Z', '0.'),
       fragmentShader: GLSL + `
       varying vec2 vU;uniform sampler2D uDepth;uniform mat4 uInv,uCamM;uniform vec3 uCam;uniform vec2 uNF;uniform float uDetail;
       float hg(float c,float g){return (1.-g*g)/pow(1.+g*g-2.*g*c,1.5);}
       float light(vec3 p){                                       // wie viel Sonne kommt durch die Wolke bis hierher?
-        float o=0.,s=24.;for(int i=0;i<3;i++){p+=uSun*s;o+=cloudD(p,0.)*s;s*=1.9;}
+        float o=0.,s=LIGHT_N>3?12.:24.;for(int i=0;i<LIGHT_N;i++){p+=uSun*s;o+=cloudD(p,0.)*s;s*=LIGHT_N>3?1.6:1.9;}
         return exp(-o*.026)*.8+exp(-o*.006)*.2;}
       void main(){
         vec4 v=uInv*vec4(vU*2.-1.,1.,1.);vec3 vd=normalize(v.xyz/v.w),rd=normalize(mat3(uCamM)*vd);
@@ -63,10 +63,10 @@ class Clouds {
         if(t0>=t1)return;
         float c=dot(rd,uSun),ph=mix(hg(c,.62),hg(c,-.25),.45)*.55+.45;
         float jit=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
-        float t=t0,T=1.,tw=0.,w=0.;vec3 L=vec3(0.);t+=max(16.,t*.06)*jit;
-        for(int i=0;i<64;i++){
+        float t=t0,T=1.,tw=0.,w=0.;vec3 L=vec3(0.);t+=max(16.,t*.06)*CLOUD_DT*jit;
+        for(int i=0;i<CLOUD_STEPS;i++){
           if(t>t1||T<.02)break;
-          float dt=max(16.,t*.06);vec3 p=uCam+rd*t;float d=cloudD(p,uDetail);
+          float dt=max(16.,t*.06)*CLOUD_DT;vec3 p=uCam+rd*t;float d=cloudD(p,uDetail);
           if(d>.004){
             float h=(p.y-uCloud.x)/(uCloud.y-uCloud.x),e=exp(-d*dt*.045),powder=1.-.45*exp(-d*7.);
             vec3 S=uCSun*light(p)*ph*powder+mix(uCLow,uCAmb,smoothstep(0.,.75,h));
@@ -79,7 +79,7 @@ class Clouds {
         float far=tw/w,f=1.-exp(-pow(far/4300.,2.));
         col=mix(col,skyCol(normalize(vec3(rd.x,max(rd.y,0.),rd.z))),f);al*=1.-smoothstep(4200.,7400.,far);
         gl_FragColor=vec4(col*al,al);}`,
-    })); m.frustumCulled = false; this.pass.add(m);
+    }))); m.frustumCulled = false; this.pass.add(m);
     // Das Ergebnis liegt in 60 m Tiefe: der eigene Jet bleibt davor
     const n = .8, f = 9000, z = (f + n) / (f - n) - 2 * f * n / ((f - n) * 60);
     this.view = new THREE.Mesh(quad, new THREE.ShaderMaterial({
@@ -89,19 +89,20 @@ class Clouds {
         gl_FragColor=texture2D(t,vU)*.36+(texture2D(t,vU+px*vec2(.9,.4))+texture2D(t,vU+px*vec2(-.4,.9))+texture2D(t,vU+px*vec2(-.9,-.4))+texture2D(t,vU+px*vec2(.4,-.9)))*.16;}`,
     })); this.view.frustumCulled = false; this.view.renderOrder = 1; scene.add(this.view);
   }
+  configure(q) { this.res = q.cloudRes; U.uNoise.value = NOISE[q.noise] = NOISE[q.noise] || cloudNoise(q.noise); }
   render(renderer, scene, camera, w, h) {
-    this.view.visible = this.quality > 0;
-    const s = this.quality > 1 ? .42 : .27, W = Math.max(8, w * s | 0), H = Math.max(8, h * s | 0);
+    this.view.visible = this.res > 0;
+    const s = this.res || .27, W = Math.max(8, w * s | 0), H = Math.max(8, h * s | 0);
     if (this.rt.width !== W || this.rt.height !== H) { this.rt.setSize(W, H); this.depth.setSize(W, H); this.view.material.uniforms.px.value.set(1 / W, 1 / H); }
     const u = this.u, mask = camera.layers.mask, auto = scene.matrixWorldAutoUpdate;
-    u.uInv.value.copy(camera.projectionMatrixInverse); u.uCamM.value.copy(camera.matrixWorld); u.uCam.value.copy(camera.position); u.uNF.value.set(camera.near, camera.far); u.uDetail.value = this.quality > 1 ? 1 : .6;
+    u.uInv.value.copy(camera.projectionMatrixInverse); u.uCamM.value.copy(camera.matrixWorld); u.uCam.value.copy(camera.position); u.uNF.value.set(camera.near, camera.far); u.uDetail.value = this.res > .3 ? 1 : .6;
     camera.layers.set(CLOUD_LAYER); scene.overrideMaterial = this.depthMat;
     renderer.setRenderTarget(this.depth); renderer.clear(); renderer.render(scene, camera);
     renderer.autoClear = false; camera.layers.set(JET_LAYER); scene.overrideMaterial = this.jetMat; renderer.render(scene, camera); renderer.autoClear = true;
     scene.overrideMaterial = null; camera.layers.mask = mask; scene.matrixWorldAutoUpdate = auto;
-    if (!this.quality) return renderer.setRenderTarget(null);
+    if (!this.res) return renderer.setRenderTarget(null);
     renderer.setRenderTarget(this.rt); renderer.render(this.pass, this.cam); renderer.setRenderTarget(null);
   }
 }
 /* Meldet Objekte für den Tiefendurchlauf an */
-function occludes(obj) { obj.traverse(o => { if (o.isMesh && o.material !== M.tree && !(o.material && o.material.transparent)) o.layers.enable(CLOUD_LAYER); }); return obj; }
+function occludes(obj) { obj.traverse(o => { if (o.isMesh && !(o.material && o.material.transparent)) o.castShadow = o.receiveShadow = true; if (o.isMesh && o.material !== M.tree && !(o.material && o.material.transparent)) o.layers.enable(CLOUD_LAYER); }); return obj; }
