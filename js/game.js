@@ -264,7 +264,7 @@ function pose(dt) {
   const a = P.dead ? 0 : clamp(Math.abs(P.roll) * .45 + Math.abs(P.vp || 0) * .3 + (P.boost || 0) * .35 - .15, 0, .6);
   t2.set(0, 1, 0).applyQuaternion(jet.quaternion);
   [6.4, -6.4].forEach((x, k) => trails[k].push(t1.set(x, -.06, 4.6).applyMatrix4(jet.matrixWorld), t2, a));
-  const g = Math.max(.3, world.ground(P.pos.x, P.pos.z)) + .5, h = P.pos.y - g; shadow.visible = jet.visible && h > 0 && h < 260 && !world.inBox(P.pos.x, g + 6, P.pos.z);
+  const g = Math.max(1.1, world.ground(P.pos.x, P.pos.z)) + .5, h = P.pos.y - g; shadow.visible = jet.visible && h > 0 && h < 260 && !world.inBox(P.pos.x, g + 6, P.pos.z);
   shadow.position.set(P.pos.x, g, P.pos.z); shadow.scale.setScalar(17 + h * .12); shadow.material.opacity = .75 * (1 - h / 260);
 }
 
@@ -385,7 +385,8 @@ function step(dt) {
   if (state === 'fly') chase(dt);
 }
 function draw() {
-  world.sky.position.set(0, 0, 0); camera.updateMatrixWorld();
+  world.sky.position.set(0, 0, 0); world.water.position.set(camera.position.x, 0, camera.position.z);
+  U.uWake.value.set(P.pos.x, P.pos.z, P.yaw, P.dead ? 0 : 1 - ss(12, 42, P.pos.y)); camera.updateMatrixWorld();
   const k = clamp((P.speed - 130) / 240, 0, 1) * .05; dustMesh.visible = state !== 'menu' && !P.dead; dustMesh.material.opacity = .06 + k * 5;
   if (dustMesh.visible) for (let i = 0; i < DUST; i++) for (let a = 0; a < 3; a++) { const c = camera.position.getComponent(a), v = ((dust[i][a] - c) % 200 + 200) % 200 - 100 + c; dustPos[i * 6 + a] = v; dustPos[i * 6 + 3 + a] = v + P.fwd.getComponent(a) * P.speed * k; }
   dustGeo.attributes.position.needsUpdate = true;

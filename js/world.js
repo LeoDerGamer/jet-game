@@ -106,6 +106,7 @@ const cityHeight = (x, z) => Math.abs(x - riverX(z)) < RIVER ? -6 : STREET_Y;
 
 /* ---------- Gemeinsame Shader-Bausteine ---------- */
 const U = {
+  uWake: { value: new THREE.Vector4(0, 0, 0, 0) },      // Jet: x, z, Richtung, Stärke der Spur im Wasser
   uTime: { value: 0 }, uFog: { value: .00049 },
   uSun: { value: new THREE.Vector3(0, 1, 0) }, uHor: { value: new THREE.Vector3() },
   uZen: { value: new THREE.Vector3() }, uGlow: { value: new THREE.Vector3() },
@@ -262,27 +263,56 @@ const M = {
       totalEmissiveRadiance+=vec3(1.,.62,.28)*bl*1.6+vec3(.1,.45,.6)*smoothstep(60.,150.,vW.y)*.35*(1.+gr*.4);`,
   }),
 };
-const rawShader = (vert, frag, o = {}) => new THREE.ShaderMaterial(Object.assign({ uniforms: U, vertexShader: vert, fragmentShader: GLSL + frag }, o));
+const rawShader = (vert, frag, o = {}) => new THREE.ShaderMaterial(Object.assign({ side: THREE.DoubleSide, uniforms: U, vertexShader: vert, fragmentShader: GLSL + frag }, o));
 const VW = 'varying vec3 vW;void main(){vec4 w=modelMatrix*vec4(position,1.);vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}';
 
-M.water = rawShader(VW, `varying vec3 vW;void main(){
+/* Wellen-Shader (Gerstner-Wellen): Der Vertex-Teil hebt und schiebt die Wasserfläche,
+   der Fragment-Teil berechnet aus denselben Wellen Lichtkanten und Schaumkronen. */
+const WAVES = `
+vec4 wv(vec2 p,vec2 d,float len,float amp,inout vec2 gr,inout float cr){
+  float k=6.2832/len,f=dot(d,p)*k-uT*sqrt(9.81*k),c=cos(f),s=sin(f);
+  gr+=d*k*amp*c;cr+=s*amp;return vec4(d.x*c*amp*.8,s*amp,d.y*c*amp*.8,0.);}
+vec3 waves(vec2 p,out vec2 gr,out float cr){gr=vec2(0.);cr=0.;
+  return (wv(p,vec2(.35,.937),47.,.62,gr,cr)+wv(p,vec2(-.62,.785),29.,.36,gr,cr)
+    +wv(p,vec2(.88,.475),17.,.2,gr,cr)+wv(p,vec2(-.2,-.98),9.5,.1,gr,cr)).xyz;}`.replace(/uT\b/g, 'uTime');
+const WATER_V = 'uniform float uTime;varying vec3 vW;varying vec2 vP;' + WAVES + `void main(){
+  vec4 w=modelMatrix*vec4(position,1.);vP=w.xz;vec2 g;float c;
+  w.xyz+=waves(vP,g,c)*(1.-smoothstep(250.,900.,distance(w.xyz,cameraPosition)));
+  vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}`;
+const WATER_F = 'varying vec3 vW;varying vec2 vP;uniform vec4 uWake;' + WAVES + `
+/* Kielspur hinter dem Jet: xy = Neigung, z = Schaum */
+vec3 wake(vec2 p){if(uWake.w<.01)return vec3(0.);
+  vec2 f=vec2(-sin(uWake.z),-cos(uWake.z)),r=vec2(-f.y,f.x),q=p-uWake.xy;float s=26.-dot(q,f),l=dot(q,r);   // beginnt 26 m vor dem Jet, damit man sie von hinten sieht
+  if(s<0.||s>240.)return vec3(0.);
+  float a=uWake.w*smoothstep(0.,10.,s)*pow(1.-s/240.,1.5),e=abs(l)-(3.+s*.13),b=exp(-e*e/(3.+s*.12));
+  return vec3(r*sign(l)*b*sin(e*1.1)*.55*a,(b*.9+exp(-l*l/(2.+s*.05))*.55)*a);}
+`;
+M.water = rawShader(WATER_V, WATER_F + `void main(){
   vec3 v=vW-cameraPosition;float l=length(v);v/=l;
   float k=1./(1.+l*.0035);vec2 p=vW.xz;
   float a=vn(p*.09+vec2(uTime*.7,uTime*.4)),b=vn(p*.23-vec2(uTime*.9,uTime*.2)),c=vn(p*.6+uTime);
   vec3 n=normalize(vec3((a-.5)*.42+(b-.5)*.3+(c-.5)*.14*k,1.,(b-.5)*.42+(a-.5)*.22+(c-.5)*.14*k));
+  vec2 wg;float cr;waves(vP,wg,cr);float wf=1.-smoothstep(500.,2400.,l);vec3 wk=wake(vP);
+  n=normalize(n-vec3(wg.x,0.,wg.y)*wf*.85-vec3(wk.x,0.,wk.y));
   float fk=1.-smoothstep(250.,1100.,l);
   if(fk>.01){float sl=(riverX(p.y+4.)-riverX(p.y-4.))/8.;vec2 ac=normalize(vec2(1.,-sl));vec3 er=erosion(vec2(p.x-riverX(p.y),p.y*.35+uTime*5.)/13.,vec2(1.2,0.));
     n=normalize(n+vec3(ac.x,0.,ac.y)*er.y*.022*fk);}
   vec3 r=reflect(v,n);r.y=abs(r.y);
   float fr=.06+.94*pow(1.-max(dot(-v,n),0.),4.);
+  vec3 lit=normalize(vec3(uSun.x,uSun.y+.4,uSun.z));
   vec3 deep=mix(uZen*.28,vec3(.02,.26,.30),.55);
   vec3 col=mix(deep,skyCol(r)*.92,clamp(fr,0.,1.));
   col+=uGlow*pow(max(dot(r,uSun),0.),160.)*1.6;
+  col+=vec3(.02,.20,.18)*smoothstep(-.2,1.2,cr)*wf*(1.-fr);
+  float sp=(vn(p*.35+uTime*.5)*.6+vn(p*1.1-uTime*.8)*.4),fo=smoothstep(.95,1.75,cr+sp*.75)*wf*.8+wk.z*smoothstep(.3,.75,sp+wk.z*.35)*.95;
+  col=mix(col,vec3(.93,.97,1.)*(.72+.3*max(dot(n,lit),0.)),clamp(fo,0.,.92));
   gl_FragColor=vec4(haze(col,vW),1.);}`);
-M.waterCity = rawShader(VW, `varying vec3 vW;void main(){
+M.waterCity = rawShader(WATER_V, WATER_F + `void main(){
   vec3 v=vW-cameraPosition;float l=length(v);v/=l;vec2 p=vW.xz;
   float a=vn(p*.1+vec2(uTime*.6,uTime*.3)),b=vn(p*.27-uTime*.7);
   vec3 n=normalize(vec3((a-.5)*.3+(b-.5)*.2,1.,(b-.5)*.3+(a-.5)*.2));
+  vec2 wg;float cr;waves(vP,wg,cr);float wf=1.-smoothstep(500.,2400.,l);vec3 wk=wake(vP);
+  n=normalize(n-vec3(wg.x,0.,wg.y)*wf*.85-vec3(wk.x,0.,wk.y));
   float fk=1.-smoothstep(250.,1100.,l);
   if(fk>.01){float sl=(riverX(p.y+4.)-riverX(p.y-4.))/8.;vec2 ac=normalize(vec2(1.,-sl));vec3 er=erosion(vec2(p.x-riverX(p.y),p.y*.35+uTime*5.)/13.,vec2(1.2,0.));
     n=normalize(n+vec3(ac.x,0.,ac.y)*er.y*.018*fk);}
@@ -292,6 +322,9 @@ M.waterCity = rawShader(VW, `varying vec3 vW;void main(){
   float e=80.-abs(vW.x-riverX(vW.z));
   float ls=vn(vec2(p.y*.12+a*1.2,p.y*.01));
   col+=mix(vec3(1.,.5,.18),vec3(.2,.7,.85),step(.6,vn(vec2(p.y*.03,3.))))*smoothstep(.5,.9,ls)*exp(-e*.035)*(.45+.5*b);
+  cr+=exp(-max(e,0.)*.35)*.9*(.6+.4*sin(uTime*1.3+p.y*.08));
+  float sp=(vn(p*.35+uTime*.5)*.6+vn(p*1.1-uTime*.8)*.4),fo=smoothstep(.95,1.75,cr+sp*.75)*wf*.5+wk.z*smoothstep(.3,.75,sp+wk.z*.35)*.7;
+  col=mix(col,mix(uHor,vec3(.8,.85,.9),.45)*.8,clamp(fo,0.,.8));
   gl_FragColor=vec4(haze(col,vW),1.);}`);
 M.sky = rawShader(`varying vec3 vD;void main(){vD=position;vec4 p=projectionMatrix*vec4(mat3(viewMatrix)*position,1.);gl_Position=p.xyww;}`, `
   varying vec3 vD;uniform float uNight;void main(){vec3 d=normalize(vD),c=skyCol(d);
@@ -332,7 +365,12 @@ class World {
     this.hemi = new THREE.HemisphereLight(); this.sun = new THREE.DirectionalLight();
     scene.add(this.hemi, this.sun);
     const flat = new THREE.PlaneGeometry(14000, 14000).rotateX(-Math.PI / 2);
-    this.water = new THREE.Mesh(flat, M.water); this.street = new THREE.Mesh(flat, M.street);
+    // Wasserfläche: Ringe um die Kamera, nah fein genug für Wellen, fern grob
+    const wp = [], wi = [], rn = 84, sn = 112;
+    for (let a = 0; a <= rn; a++) for (let b = 0; b < sn; b++) { const r = a ? 3 * 1.0995 ** a : 0, w = b / sn * Math.PI * 2; wp.push(Math.cos(w) * r, 0, Math.sin(w) * r); }
+    for (let a = 0; a < rn; a++) for (let b = 0; b < sn; b++) { const p = a * sn + b, q = a * sn + (b + 1) % sn; wi.push(p, q, p + sn, q, q + sn, p + sn); }
+    const wg = new THREE.BufferGeometry(); wg.setAttribute('position', new THREE.Float32BufferAttribute(wp, 3)); wg.setIndex(wi);
+    this.water = new THREE.Mesh(wg, M.water); this.water.frustumCulled = false; this.street = new THREE.Mesh(flat, M.street);
     this.street.position.y = STREET_Y; scene.add(this.water, this.street);
     const idx = [];
     for (let j = 0; j < SEG; j++) for (let i = 0; i < SEG; i++) {
@@ -397,7 +435,7 @@ class World {
       const b = this.makeBridge(k); this.bridges.set(k, b); this.group.add(b.obj);
     }
     for (const [k, b] of this.bridges) if (Math.abs(k - kb) > 3) { this.drop(b); this.bridges.delete(k); }
-    this.water.position.x = this.street.position.x = x; this.water.position.z = this.street.position.z = z;
+    this.street.position.x = x; this.street.position.z = z;
   }
 
   rockChunk(ci, cj) {
