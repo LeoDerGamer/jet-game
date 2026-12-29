@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Schallmauer</title>
+<meta name="claude:search" content="3D-Jet-Spiel im Browser: Man fliegt einen Kampfjet durch eine Schlucht im Gebirge oder entlang eines Kanals durch eine nächtliche Großstadt, sammelt Ringe, schießt Drohnen ab und durchbricht die Schallmauer. Arcade-Flugsimulator mit Mission und Freiflug, für Tastatur, Touch und Gamepad.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="menu">
+<canvas id="gl"></canvas>
+<canvas id="hud"></canvas>
+
+<div id="top">
+  <div class="stat"><b id="score">0</b><span id="combo"></span></div>
+  <div id="time"></div>
+  <div class="bars">
+    <label>Hülle<i><u id="hull"></u></i></label>
+    <label>Schub<i><u id="fuel"></u></i></label>
+    <label>Raketen<span id="ammo"></span></label>
+  </div>
+</div>
+<div id="msg" role="status"></div>
+<div id="sys">
+  <button id="bPause" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M7 5h3v14H7zM14 5h3v14h-3z"/></svg></button>
+  <button id="bCam" aria-label="Kamera wechseln"><svg viewBox="0 0 24 24"><path d="M3 7h11v10H3zM15 11l6-4v10l-6-4z"/></svg></button>
+  <button id="bMute" aria-label="Ton an oder aus"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path id="wave" d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
+</div>
+
+<div id="touch">
+  <div id="stick"><i></i></div>
+  <button data-k="brake">Bremse</button>
+  <button data-k="roll">Rolle</button>
+  <button data-k="missile">Rakete</button>
+  <button data-k="boost">Schub</button>
+  <button data-k="fire">Feuer</button>
+</div>
+
+<main id="menu">
+  <h1>Schallmauer</h1>
+  <p id="lead">Flieg tief, triff die Ringe, brich durch.</p>
+  <fieldset id="maps"><legend>Strecke</legend></fieldset>
+  <fieldset id="modes"><legend>Modus</legend></fieldset>
+  <fieldset id="paints"><legend>Lackierung</legend></fieldset>
+  <button id="start">Starten</button>
+  <label class="chk"><input type="checkbox" id="inv"> Höhenruder umkehren (nach unten ziehen = steigen)</label>
+  <details><summary>Steuerung</summary>
+    <dl>
+      <dt>Pfeile oder WASD</dt><dd>Lenken, steigen, sinken</dd>
+      <dt>Shift</dt><dd>Nachbrenner</dd>
+      <dt>Strg oder X</dt><dd>Bremsen, enger kurven</dd>
+      <dt>Leertaste</dt><dd>Bordkanone</dd>
+      <dt>F oder Enter</dt><dd>Zielsuchrakete</dd>
+      <dt>Q / E</dt><dd>Fassrolle, weicht Schüssen aus</dd>
+      <dt>C, P, M</dt><dd>Kamera, Pause, Ton</dd>
+      <dt>Touch</dt><dd>Links steuern, rechts Tasten</dd>
+    </dl>
+  </details>
+</main>
+
+<div id="panel" hidden>
+  <h2 id="pTitle"></h2>
+  <div id="pStats"></div>
+  <button id="pGo"></button>
+  <button id="pMenu" class="ghost">Zum Menü</button>
+</div>
+
+<script src="lib/three.min.js"></script>
+<script src="js/world.js"></script>
+<script src="js/jet.js"></script>
+<script src="js/game.js"></script>
+</body>
+</html>
