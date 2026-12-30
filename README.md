@@ -28,6 +28,7 @@ Auf dem Handy: links auf dem Bildschirm steuern, rechts die Tasten. Gamepads fun
 ## Aufbau
 
 - `js/gfx.js`: Grafikstufen Niedrig, Mittel, Hoch, Ultra
+- PBR: `patch()` in `js/world.js` setzt Rauheit und Metallanteil, `environment()` baut die Spiegelumgebung aus dem Himmel
 - `js/world.js`: Gelände, atmosphärische Streuung (`Sky`), Wellen-Shader (`WAVES`), Erosionsrauschen (`erode`, `erosion`, `grime`), Stadt, Brücken, Himmel, Shader
 - `js/clouds.js`: volumetrische Wolken (Raymarching)
 - `js/post.js`: Bewegungsunschärfe und Farbkorrektur

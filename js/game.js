@@ -77,7 +77,7 @@ function stepBolts(set, dt, hit, scale) {
   });
   set.m.instanceMatrix.needsUpdate = true;
 }
-const missiles = [], missGeo = new THREE.CylinderGeometry(.16, .16, 3, 6).rotateX(Math.PI / 2), missMat = new THREE.MeshBasicMaterial({ color: 0xf2f2f2 });
+const missiles = [], missGeo = new THREE.CylinderGeometry(.16, .16, 3, 6).rotateX(Math.PI / 2), missMat = jetMat(0xf2f2f2);
 
 /* ---------- Gegner ---------- */
 const FOE = { body: 0x2a2526, accent: 0xff2a10 }, foes = [];
@@ -333,7 +333,7 @@ function clearFight() { foes.forEach(f => { f.on = false; f.m.visible = false; }
 function setGfx(k) {
   const q = GFX[k]; ratio = Math.min(devicePixelRatio || 1, q.ratio); world.configure(q); clouds.configure(q); post.configure(q); renderer.shadowMap.enabled = q.shadow > 0; post.blur = opt.blur; applyDefines(q.defines); slow = frames = 0; resize();
 }
-function loadMap(id) { world.setMap(id); post.setMap(id); P.pos.set(riverX(0), 104, 0); world.update(P.pos.x, P.pos.z, 24); trails.forEach(t => t.clear()); }
+function loadMap(id) { world.setMap(id); world.environment(renderer); post.setMap(id); P.pos.set(riverX(0), 104, 0); world.update(P.pos.x, P.pos.z, 24); trails.forEach(t => t.clear()); }
 function mode(s) { state = s; body.classList.toggle('menu', s === 'menu'); body.classList.toggle('fly', s === 'fly'); body.classList.toggle('ended', s === 'end' || s === 'pause'); $('panel').hidden = s !== 'end' && s !== 'pause'; rings.forEach(r => r.visible = s !== 'menu'); }
 function start() {
   Snd.init(); clearFight(); Object.assign(G, { time: 35, score: 0, combo: 0, rings: 0, kills: 0, near: 0, next: 0, top: 0, spawn: 7, maxCombo: 0 });

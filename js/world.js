@@ -220,7 +220,10 @@ float grime(vec3 w,vec3 n){vec3 a=abs(n);float k=1.-smoothstep(500.,1500.,distan
  return r*k;}
 float riverX(float z){return 420.*sin(z/900.)+85.*sin(z/270.+1.);}
 `;
-/* Erweitert ein Three.js-Material um Weltkoordinaten, eigene Farben und unseren Dunst. */
+/* PBR-Material: Lichtstreuung nach GGX, Rauheit und Metallanteil setzt patch() je Bildpunkt */
+const pbr = o => new THREE.MeshStandardMaterial(Object.assign({ roughness: .85, metalness: 0 }, o));
+/* rough: Shadercode, setzt roughnessFactor, metalnessFactor und pAO (wie viel Umgebung sich spiegeln darf).
+   Erweitert ein Three.js-Material um Weltkoordinaten, eigene Farben und unseren Dunst. */
 function patch(mat, key, o = {}) {
   managed(mat); mat.customProgramCacheKey = () => key;
   mat.onBeforeCompile = s => {
@@ -235,7 +238,16 @@ function patch(mat, key, o = {}) {
         wp=modelMatrix*wp;vW=wp.xyz;` + (o.vert || ''));
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vW,vN,vI,vL;varying float vTop;' + (o.fragPars || '') + GLSL)
-      .replace('#include <color_fragment>', '#include <color_fragment>\n' + (o.color || ''))
+      .replace('#include <color_fragment>', '#include <color_fragment>\nfloat pAO=1.;' + (o.color || ''))
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor=roughness,metalnessFactor=metalness;' + (o.rough || '')).replace('#include <metalnessmap_fragment>', '')
+      // Umgebung nur gespiegelt: das weiche Himmelslicht kommt schon vom HemisphereLight
+      .replace('#include <lights_fragment_maps>', `
+        #if defined(USE_ENVMAP)&&defined(RE_IndirectSpecular)
+          radiance+=getIBLRadiance(geometryViewDir,geometryNormal,material.roughness)*pAO;
+          #ifdef USE_CLEARCOAT
+            clearcoatRadiance+=getIBLRadiance(geometryViewDir,geometryClearcoatNormal,material.clearcoatRoughness)*pAO;
+          #endif
+        #endif`)
       .replace('#include <normal_fragment_maps>', o.normal || '')
       .replace('#include <emissivemap_fragment>', o.emissive || '')
       .replace('#include <fog_fragment>', 'gl_FragColor.rgb=haze(gl_FragColor.rgb*cloudShade(vW),vW);');
@@ -245,7 +257,7 @@ function patch(mat, key, o = {}) {
 
 /* ---------- Materialien ---------- */
 const M = {
-  rock: patch(new THREE.MeshLambertMaterial(), 'rock', {
+  rock: patch(pbr(), 'rock', {
     vertPars: 'attribute float ero;varying float vE;', vert: 'vE=ero;', fragPars: 'varying float vE;',
     color: `
       float dist=distance(vW,cameraPosition),near=1.-smoothstep(500.,1600.,dist);
@@ -276,16 +288,30 @@ const M = {
       float sn=smoothstep(300.,400.,vW.y+(n-.5)*180.)*smoothstep(.5,.66,up+(n2-.5)*.2-gully*.13);
       c=mix(c,vec3(.86,.9,.97)*(1.+min(gully,0.)*.22),sn);
       diffuseColor.rgb=c*(.62+.38*smoothstep(-10.,190.,vW.y));`,
+    rough: `
+      float wet=smoothstep(5.5,1.,vW.y+n2*3.);                                 // nasses Ufer
+      roughnessFactor=mix(mix(.62+.3*n3-gully*.08,.93,g),.5+.2*n3,sn);
+      roughnessFactor=mix(roughnessFactor,.22,wet);diffuseColor.rgb*=1.-.45*wet;
+      pAO=(.35+.3*smoothstep(0.,300.,vW.y))*(1.+gully*.5)*(1.-g*.6)+wet*.3;
+      #if PBR_N>1
+      roughnessFactor=clamp(roughnessFactor+(vn(vW.xz*1.7+vW.y)-.5)*.3*near*(1.-g),.12,1.);
+      #endif`,
     normal: `
       normal=normalize(normal-(viewMatrix*vec4(er.y,0.,er.z,0.)).xyz*.34);
       if(near>.01){vec3 q=vW*vec3(.13,.2,.13);float a=vn3(q);
         vec3 gr=vec3(vn3(q+vec3(.4,0.,0.))-a,vn3(q+vec3(0.,.4,0.))-a,vn3(q+vec3(0.,0.,.4))-a);
         normal=normalize(normal-(viewMatrix*vec4(gr,0.)).xyz*.7*near*(1.-sn*.6)*(1.-g*.65));}`,
+    emissive: `
+      #if PBR_N>2
+      if(sn>.1&&dist<420.){vec3 k=floor(vW*2.2);float gl=h21(k.xz+k.y*17.);      // Schneekristalle blitzen je nach Blickwinkel
+        totalEmissiveRadiance+=vec3(1.,.97,.9)*step(.985,gl)*pow(.5+.5*sin(gl*9e3+dot(normalize(vW-cameraPosition),vec3(70.,50.,60.))),24.)*sn*max(dot(nn,uSun),0.)*(1.-dist/420.)*1.6;}
+      #endif`,
   }),
-  tree: patch(new THREE.MeshLambertMaterial({ flatShading: true }), 'tree', {
+  tree: patch(pbr({ flatShading: true }), 'tree', {
     color: 'float r=h21(floor(vI.xz+.37));diffuseColor.rgb=mix(vec3(.02,.06,.03),vec3(.07,.13,.045),r)*(.55+.6*smoothstep(1.,0.,vTop/20.))*(1.+.35*grime(vW*4.,vec3(1.,0.,0.)));',
+    rough: 'roughnessFactor=.78+.15*r;pAO=.35;',
   }),
-  tower: patch(new THREE.MeshLambertMaterial(), 'tower', {
+  tower: patch(pbr(), 'tower', {
     color: `
       vec3 an=abs(vN);float seed=h21(floor(vI.xz+.37)),side=step(an.y,.5);
       vec2 g=vec2((an.x>.5?vW.z:vW.x)/(3.4+seed*2.),vW.y/4.6);
@@ -297,6 +323,15 @@ const M = {
       wall*=.75+.5*vn(vec2(vW.x+vW.z,vW.y)*.05);
       float gr=grime(vW,vN);wall*=1.+gr*.5;
       diffuseColor.rgb=mix(wall*(an.y>.5?.55:1.),vec3(.03,.045,.065)*(1.+gr*.4),win*.85);`,
+    rough: `
+      float steel=step(.7,fract(seed*41.))*side*(1.-win);                       // manche Fassaden aus gebürstetem Metall
+      roughnessFactor=mix(mix(.86,.38,steel)-gr*.08,.07+.1*fract(seed*61.)+max(-gr,0.)*.12,win);metalnessFactor=steel*.85;
+      pAO=mix(.45,1.35,win)*smoothstep(-40.,120.,vW.y);`,
+    normal: `
+      #if PBR_N>0
+      {vec2 t=vec2(h21(gc+seed*77.),h21(gc.yx+seed*31.))-.5;                    // jede Scheibe sitzt minimal schief
+        normal=normalize(normal+(viewMatrix*vec4(an.x>.5?vec3(0.,t.y,t.x):vec3(t.x,t.y,0.),0.)).xyz*.07*win*aa*side);}
+      #endif`,
     emissive: `
       float lit=h21(gc+floor(seed*900.)+(an.x>.5?31.:0.));
       float floorLit=h21(vec2(gc.y,seed*500.));
@@ -307,11 +342,9 @@ const M = {
       vec3 crown=fract(seed*13.)<.5?vec3(1.,.32,.08):vec3(.15,.75,.9);
       e+=crown*side*step(.55,fract(seed*29.))*(smoothstep(3.2,2.6,vTop)*1.6+exp(-vTop*.09)*.22);
       e+=vec3(1.,.55,.25)*side*exp(-(vW.y-8.)*.07)*.22;
-      totalEmissiveRadiance+=e;
-      vec3 vd=normalize(vW-cameraPosition),rd=reflect(vd,vN);
-      totalEmissiveRadiance+=pow(skyCol(vec3(rd.x,abs(rd.y),rd.z)),vec3(2.2))*win*pow(1.-abs(dot(vd,vN)),2.5)*.7;`,
+      totalEmissiveRadiance+=e;`,
   }),
-  street: patch(new THREE.MeshLambertMaterial(), 'street', {
+  street: patch(pbr(), 'street', {
     color: `
       float rd=abs(vW.x-riverX(vW.z));if(rd<${RIVER}.)discard;
       float dist=distance(vW,cameraPosition),near=1.-smoothstep(700.,2200.,dist);
@@ -329,7 +362,13 @@ const M = {
       if((alongZ||alongX)&&road>.5){
         float m=min(abs(s-9.),min(abs(s-18.),abs(s-27.)));
         diffuseColor.rgb+=.28*near*step(m,.35)*step(fract(run/14.),.5)+.3*near*step(s,.5);}`,
-    normal: 'normal=normalize(normal-(viewMatrix*vec4(er.y,0.,er.z,0.)).xyz*.05*(1.-road));',
+    rough: `
+      float pud=0.;
+      #if PBR_N>0
+      pud=smoothstep(.6,.72,vn(vW.xz*.045+3.)*.8+vn(vW.xz*.31)*.2-er.x*.05)*(1.-quay)*(1.-smoothstep(900.,1800.,dist));
+      #endif
+      roughnessFactor=mix(mix(.88,.62,road)-er.x*.1,.05,pud);diffuseColor.rgb*=1.-.55*pud;pAO=mix(.4,.9,pud);`,
+    normal: 'normal=normalize(normal-(viewMatrix*vec4(er.y,0.,er.z,0.)).xyz*.05*(1.-road)*(1.-pud));',
     emissive: `
       vec3 e=vec3(0.);
       if((alongZ||alongX)&&road>.5){
@@ -346,15 +385,18 @@ const M = {
       e+=vec3(1.,.5,.2)*quay*exp(-pow(mod(vW.z,30.)-15.,2.)*.05)*.5;
       totalEmissiveRadiance+=e*(1.+er.x*.3);`,
   }),
-  quay: patch(new THREE.MeshLambertMaterial({ color: 0x4a4744, side: THREE.DoubleSide }), 'quay', {
+  quay: patch(pbr({ color: 0x4a4744, side: THREE.DoubleSide }), 'quay', {
     color: 'float gr=grime(vW*vec3(2.,2.,2.),vN);diffuseColor.rgb*=1.+gr*.6;',
+    rough: 'float wet=smoothstep(3.5,.5,vW.y);roughnessFactor=mix(.9,.2,wet);diffuseColor.rgb*=1.-.4*wet;pAO=.5;',
     emissive: 'totalEmissiveRadiance+=vec3(1.,.5,.2)*exp(-pow(mod(vW.z,30.)-15.,2.)*.03)*.3*smoothstep(0.,8.,vW.y)*(1.+gr*.5);',
   }),
-  bridge: patch(new THREE.MeshLambertMaterial({ color: 0xc8391c }), 'bridge', {
+  bridge: patch(pbr({ color: 0xc8391c }), 'bridge', {
     color: 'float gr=grime(vW*2.,vN);diffuseColor.rgb=mix(diffuseColor.rgb*(1.+gr*.25),vec3(.16,.06,.03),smoothstep(-.2,-.85,gr)*.65);',
+    rough: 'float rust=smoothstep(-.2,-.85,gr);roughnessFactor=mix(.34,.92,rust);pAO=.42*(1.-rust*.6);',   // Lack glänzt, Rost ist stumpf
   }),
-  bridgeCity: patch(new THREE.MeshLambertMaterial({ color: 0x53616e }), 'bridgeCity', {
+  bridgeCity: patch(pbr({ color: 0x53616e }), 'bridgeCity', {
     color: 'float gr=grime(vW*2.,vN);diffuseColor.rgb*=1.+gr*.5;',
+    rough: 'metalnessFactor=.8;roughnessFactor=.36-gr*.2;',
     emissive: `float bl=exp(-pow(mod(vW.x,16.)-8.,2.)*.25)*step(abs(vN.y),.5)*step(vW.y,70.);
       totalEmissiveRadiance+=vec3(1.,.62,.28)*bl*1.6+vec3(.1,.45,.6)*smoothstep(60.,150.,vW.y)*.35*(1.+gr*.4);`,
   }),
@@ -525,6 +567,17 @@ class World {
     this.sun.intensity = m.light[1];
     this.hemi.color.set(m.hemi[0]); this.hemi.groundColor.set(m.hemi[1]); this.hemi.intensity = m.hemi[2] * (this.q.shadow ? 1.45 : 1);   // Schatten schlucken Licht, der Himmel gleicht aus
     this.water.material = this.city ? M.waterCity : M.water; this.street.visible = this.city;
+  }
+  /* Spiegelumgebung: Himmel der Strecke über dunklem Boden, für jede Rauheit vorgefiltert */
+  environment(renderer) {
+    if (!this.envScene) {
+      this.pmrem = new THREE.PMREMGenerator(renderer); this.envScene = new THREE.Scene(); this.envU = Object.assign({ uGnd: { value: new THREE.Vector3() } }, U);
+      this.envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 48, 32), managed(new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, toneMapped: false, uniforms: this.envU,
+        vertexShader: 'varying vec3 d;void main(){d=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+        fragmentShader: GLSL + 'varying vec3 d;uniform vec3 uGnd;void main(){vec3 v=normalize(d);vec3 s=pow(skyCol(vec3(v.x,max(v.y,.01),v.z)),vec3(2.2))*1.7;gl_FragColor=vec4(mix(uGnd,s,smoothstep(-.06,.10,v.y)),1.);}' }))));
+    }
+    this.envU.uGnd.value.set(...(this.city ? [.10, .055, .035] : [.05, .075, .07]));
+    const old = this.env; this.env = this.pmrem.fromScene(this.envScene, 0, .1, 100); this.scene.environment = this.env.texture; if (old) old.dispose();
   }
   /* Schattenbereich folgt dem Jet, in festen Schritten, damit die Kanten nicht flimmern */
   aimSun(p, f) {

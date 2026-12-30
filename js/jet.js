@@ -18,7 +18,13 @@ function loft(sec, seg = 14) {
     const A = pt(sec[i], a), B = pt(sec[i], b), C = pt(sec[i + 1], a), D = pt(sec[i + 1], b);
     p.push(...A, ...C, ...B, ...B, ...C, ...D);
   }
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.computeVertexNormals(); return g;
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.computeVertexNormals();
+  // runde Rümpfe: Normalen gleicher Punkte mitteln, damit Spiegelungen fließen
+  const n = g.attributes.normal, sum = {}, key = i => [0, 1, 2].map(k => Math.round(p[i * 3 + k] * 500)).join();
+  for (let i = 0; i < n.count; i++) { const s = sum[key(i)] = sum[key(i)] || new THREE.Vector3(); s.x += n.getX(i); s.y += n.getY(i); s.z += n.getZ(i); }
+  for (const k in sum) sum[k].normalize();
+  for (let i = 0; i < n.count; i++) { const s = sum[key(i)]; n.setXYZ(i, s.x, s.y, s.z); }
+  return g;
 }
 /* Flügelfläche aus Punkten [x, y, z, halbe Dicke]; axis = Richtung der Dicke */
 function slab(pts, axis = 1) {
@@ -52,11 +58,17 @@ const JET_GEO = (() => {
   return { body: merge(body), accent: merge(accent), dark: merge(dark), glass: merge(glass) };
 })();
 
-const jetMat = (color, o = {}) => patch(new THREE.MeshPhongMaterial(Object.assign({ color, flatShading: true, side: THREE.DoubleSide, shininess: 60, specular: 0x555555 }, o)), 'jet', {
+/* Jet-Oberfläche: Lack mit Klarlack, Panelfugen, Rußspuren und blanke Stellen */
+const jetMat = (color, o = {}) => patch(new THREE.MeshPhysicalMaterial(Object.assign({ color, side: THREE.DoubleSide, roughness: .42, metalness: 0, clearcoat: .55, clearcoatRoughness: .1 }, o)), 'jet', {
   // Erosionsrauschen in Jet-Koordinaten: Schlieren entlang der Luftströmung
   color: `float js=erosion(vec2(vL.x*1.5+vL.y*1.1,vL.z*.24),vec2(1.3,.1)).x,jf=erosion(vec2(vL.x*4.+vL.y*3.,vL.z*.6+9.),vec2(1.2,.15)).x;
     float jw=js*.6+jf*.4;diffuseColor.rgb*=1.+jw*.16;
-    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.10,.09,.085),smoothstep(-.1,-.8,jw)*(.22+.3*smoothstep(2.,8.,vL.z)));`,
+    float soot=smoothstep(-.1,-.8,jw)*(.22+.3*smoothstep(2.,8.,vL.z));diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.10,.09,.085),soot);
+    vec2 pg=vec2(abs(vL.x)/1.25,vL.z/1.7),pw=fwidth(pg)+.0001,pd=abs(fract(pg+.5)-.5);          // Panelfugen
+    float seam=max(smoothstep(pw.x*.8+.012,.004,pd.x)*step(1.6,abs(vL.x)),smoothstep(pw.y*.8+.009,.003,pd.y))*clamp(1.4-max(pw.x,pw.y)*9.,0.,1.)*(1.-step(.5,metalness))*step(.2,roughness);`,
+  rough: `float bare=smoothstep(.35,.75,jw)*step(.2,roughness)*.75;                 // abgewetzter Lack zeigt Metall
+    diffuseColor.rgb=mix(diffuseColor.rgb*(1.-seam*.32),vec3(.62,.63,.65),bare*.55*(1.-step(.5,metalness)));
+    metalnessFactor=max(metalness,bare);roughnessFactor=clamp(roughness+soot*.6-jw*.08-bare*.1,.03,1.);pAO=(metalness>.5||roughness<.1?1.:.62)*(1.-seam*.6-soot*.5);`,
 });
 const flameMat = () => new THREE.ShaderMaterial({
   uniforms: { p: { value: .4 }, t: U.uTime, c: { value: new THREE.Vector3(1, .45, .12) } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
@@ -64,7 +76,7 @@ const flameMat = () => new THREE.ShaderMaterial({
   fragmentShader: 'varying float v;uniform float p;uniform vec3 c;void main(){float a=pow(1.-v,1.6);float d=.75+.25*sin(v*30.);gl_FragColor=vec4(mix(c,vec3(.75,.88,1.),pow(1.-v,5.))*a*d*(.5+p),1.);}',
 });
 function makeJet(paint, glowTex) {
-  const g = new THREE.Group(), mats = { body: jetMat(paint.body), accent: jetMat(paint.accent), dark: jetMat(0x16191d), glass: jetMat(0x0b2836, { shininess: 200, specular: 0xffffff }) };
+  const g = new THREE.Group(), mats = { body: jetMat(paint.body), accent: jetMat(paint.accent), dark: jetMat(0x55504c, { metalness: 1, roughness: .34, clearcoat: 0 }), glass: jetMat(0x07161e, { roughness: .04, clearcoat: 1, clearcoatRoughness: .02, envMapIntensity: 1.6 }) };
   for (const k in mats) g.add(new THREE.Mesh(JET_GEO[k], mats[k]));
   const fg = new THREE.ConeGeometry(.42, 1, 12, 6, true).rotateX(Math.PI / 2).translate(0, 0, .5), fm = flameMat(), glow = [];
   for (const s of [1, -1]) {
